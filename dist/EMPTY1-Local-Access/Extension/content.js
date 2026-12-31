@@ -1,6 +1,9 @@
 (() => {
+  if (window.__empty1LocalReaderLoaded) return;
+  window.__empty1LocalReaderLoaded = true;
+
   const seen = new WeakSet();
-  const commandPattern = /^\[\[EMPTY1_READ\s+(.+?)(?:\s+::\s+(\d+)-(\d+))?\s*\]\]$/;
+  const commandPattern = /\[\[EMPTY1_READ\s+([^\]\r\n]+?)(?:\s+::\s+(\d+)-(\d+))?\s*\]\]/;
 
   function toast(message) {
     const old = document.getElementById("empty1-reader-toast");
@@ -15,7 +18,7 @@
       boxShadow: "0 3px 18px rgba(0,0,0,.35)"
     });
     document.body.appendChild(el);
-    setTimeout(() => el.remove(), 5000);
+    setTimeout(() => el.remove(), 6000);
   }
 
   function assistantMessages(root) {
@@ -25,9 +28,18 @@
     return found;
   }
 
+  function assistantText(message) {
+    const content = message.querySelector(
+      '[data-testid="message-content"], [data-message-content], .markdown'
+    ) || message;
+    return (content.innerText || content.textContent || "")
+      .replace(/\u00a0/g, " ")
+      .trim();
+  }
+
   function inspect(message) {
     if (seen.has(message)) return;
-    const text = (message.innerText || "").replace(/\u00a0/g, " ").trim();
+    const text = assistantText(message);
     const match = text.match(commandPattern);
     if (!match) return;
     seen.add(message);
@@ -36,11 +48,21 @@
     if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1);
     const startLine = match[2] ? Number(match[2]) : null;
     const endLine = match[3] ? Number(match[3]) : null;
+    console.info("[EMPTY1] Detected a local file read request:", path);
     toast("EMPTY1 is reading the requested file from this PC…");
 
     chrome.runtime.sendMessage({ type: "EMPTY1_READ_FILE", path, startLine, endLine }, response => {
       const lastError = chrome.runtime.lastError;
-      if (lastError || !response) { toast("EMPTY1 could not contact the Windows reader."); return; }
+      if (lastError) {
+        console.error("[EMPTY1] Extension messaging failed:", lastError.message);
+        toast("EMPTY1 extension error: " + lastError.message);
+        return;
+      }
+      if (!response) {
+        console.error("[EMPTY1] The Windows reader returned no response.");
+        toast("EMPTY1 received no response from the Windows reader.");
+        return;
+      }
       let payload;
       if (response.ok) {
         payload = [
@@ -100,7 +122,7 @@
     attempt();
   }
 
-  // Ignore old messages on page load; only new assistant output can request a read.
+  // Existing messages are ignored; only new assistant output can request a read.
   document.querySelectorAll('[data-message-author-role="assistant"]').forEach(el => seen.add(el));
   const observer = new MutationObserver(records => {
     for (const record of records) {
@@ -113,4 +135,7 @@
     }
   });
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+  console.info("[EMPTY1] Content script loaded on ChatGPT:", location.href);
+  toast("EMPTY1 is connected to this ChatGPT tab.");
 })();

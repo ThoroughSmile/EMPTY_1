@@ -34,6 +34,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "background.js syntax check failed" }
           node --check Extension/content.js
           if ($LASTEXITCODE -ne 0) { throw "content.js syntax check failed" }
+          node Extension/test-content.js
+          if ($LASTEXITCODE -ne 0) { throw "content.js behavior tests failed" }
           $manifest = Get-Content Extension/manifest.json -Raw | ConvertFrom-Json
           if ($manifest.manifest_version -ne 3) { throw "Unexpected extension manifest version" }
           if ($manifest.browser_specific_settings.gecko.id -ne "empty1-local-access@mozilla.org") { throw "Firefox add-on ID is missing or incorrect" }

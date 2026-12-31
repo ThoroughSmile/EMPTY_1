@@ -2,8 +2,9 @@
   if (window.__empty1LocalReaderLoaded) return;
   window.__empty1LocalReaderLoaded = true;
 
-  const seen = new WeakSet();
-  const markerPattern = /\[\[EMPTY1_READ\s+([^\]\r\n]+?)\s*\]\]/;
+  const markerPattern = /\[\[EMPTY1_READ\s+([^\]\r\n]+?)\s*\]\]/g;
+  const handledCounts = new Map();
+  let currentUrl = location.href;
 
   function toast(message) {
     const old = document.getElementById("empty1-reader-toast");
@@ -21,26 +22,31 @@
     setTimeout(() => el.remove(), 6000);
   }
 
-  function inspect(message) {
-    if (seen.has(message)) return;
-    const text = (message.innerText || message.textContent || "")
-      .replace(/\u00a0/g, " ")
-      .trim();
-    const match = text.match(markerPattern);
-    if (!match) return;
+  function countMarkers(text) {
+    const counts = new Map();
+    for (const match of text.matchAll(markerPattern)) {
+      const command = match[1].trim();
+      counts.set(command, (counts.get(command) || 0) + 1);
+    }
+    return counts;
+  }
 
-    seen.add(message);
-    let command = match[1].trim();
-    let path = command;
+  function readCommand(command) {
+    let path = command.trim();
     let startLine = null;
     let endLine = null;
-    const range = command.match(/^(.*?)\s+::\s+(\d+)-(\d+)$/);
+    const range = path.match(/^(.*?)\s+::\s+(\d+)-(\d+)$/);
     if (range) {
       path = range[1].trim();
       startLine = Number(range[2]);
       endLine = Number(range[3]);
     }
     if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1);
+    if (!path) {
+      console.error("[EMPTY1] A read marker was detected, but its path was empty.");
+      toast("EMPTY1 detected a read marker with no file path.");
+      return;
+    }
 
     console.info("[EMPTY1] Detected a local file read request:", path);
     toast("EMPTY1 detected the file request. Contacting the Windows reader…");
@@ -78,8 +84,26 @@
     });
   }
 
-  function scanAssistantMessages() {
-    document.querySelectorAll('[data-message-author-role="assistant"]').forEach(inspect);
+  function scanConversation() {
+    if (!document.body) return;
+    if (location.href !== currentUrl) {
+      currentUrl = location.href;
+      handledCounts.clear();
+      for (const [command, count] of countMarkers(document.body.innerText || "")) {
+        handledCounts.set(command, count);
+      }
+      console.info("[EMPTY1] ChatGPT conversation changed; request detection reset.");
+      return;
+    }
+
+    const currentCounts = countMarkers(document.body.innerText || "");
+    for (const [command, count] of currentCounts) {
+      const previouslyHandled = handledCounts.get(command) || 0;
+      if (count > previouslyHandled) {
+        handledCounts.set(command, count);
+        readCommand(command);
+      }
+    }
   }
 
   function submitResult(text) {
@@ -121,21 +145,14 @@
     attempt();
   }
 
-  // Do not replay commands already present when the extension loads.
-  document.querySelectorAll('[data-message-author-role="assistant"]').forEach(el => seen.add(el));
+  // Snapshot existing markers so only commands added after page load are run.
+  for (const [command, count] of countMarkers(document.body?.innerText || "")) {
+    handledCounts.set(command, count);
+  }
 
-  const observer = new MutationObserver(scanAssistantMessages);
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ["data-message-author-role"]
-  });
-
-  // Periodic full scan is a fallback for framework updates that do not produce
-  // mutations inside the assistant message element itself.
-  window.setInterval(scanAssistantMessages, 500);
+  const observer = new MutationObserver(scanConversation);
+  observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  window.setInterval(scanConversation, 400);
 
   console.info("[EMPTY1] Content script loaded on ChatGPT:", location.href);
   toast("EMPTY1 is connected to this ChatGPT tab.");

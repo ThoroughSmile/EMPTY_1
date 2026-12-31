@@ -1,4 +1,4 @@
-name: Package EMPTY1 Local File Access
+name: Build and include EMPTY1 Local File Access
 
 on:
   push:
@@ -11,14 +11,16 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
     runs-on: windows-latest
     steps:
-      - name: Check out source
+      - name: Check out main
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
@@ -37,26 +39,38 @@ jobs:
           if ($manifest.browser_specific_settings.gecko.id -ne "empty1-local-access@mozilla.org") { throw "Firefox add-on ID is missing or incorrect" }
           if ($manifest.background.scripts -notcontains "background.js") { throw "Firefox background script is missing" }
 
-      - name: Publish self-contained Windows application
+      - name: Publish self-contained Windows application into repository
         shell: pwsh
         run: |
-          dotnet publish src/LocalReader/LocalReader.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o package
+          $package = "dist/EMPTY1-Local-Access"
+          if (Test-Path $package) { Remove-Item $package -Recurse -Force }
+          New-Item -ItemType Directory -Force $package/Extension | Out-Null
+          dotnet publish src/LocalReader/LocalReader.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -p:DebugType=None -p:DebugSymbols=false -o $package
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
-          New-Item -ItemType Directory -Force package/Extension | Out-Null
-          Copy-Item Extension/* package/Extension/ -Recurse -Force
-          Copy-Item README.md package/README.txt
+          Copy-Item Extension/* $package/Extension/ -Recurse -Force
+          Copy-Item README.md $package/README.txt
+          $large = Get-ChildItem $package -File -Recurse | Where-Object { $_.Length -gt 95MB }
+          if ($large) { throw "One or more packaged files exceed the GitHub repository file-size safety limit: $($large.FullName -join ', ')" }
 
       - name: Run local file access tests
         shell: pwsh
         run: |
-          $test = Start-Process -FilePath "$PWD/package/EMPTY1.Reader.exe" -ArgumentList "--self-test" -Wait -PassThru
+          $test = Start-Process -FilePath "$PWD/dist/EMPTY1-Local-Access/EMPTY1.Reader.exe" -ArgumentList "--self-test" -Wait -PassThru
           if ($test.ExitCode -ne 0) { throw "Local file access self-test failed with exit code $($test.ExitCode)" }
           Write-Host "Absolute path, spaces in paths, line ranges, binary rejection, and native-messaging framing passed."
 
-      - name: Upload Windows package
-        uses: actions/upload-artifact@v4
-        with:
-          name: EMPTY1-Local-Access
-          path: package/**
-          if-no-files-found: error
-          retention-days: 30
+      - name: Commit tested Windows application to main
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/EMPTY1-Local-Access
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "Include tested Windows local file access build"
+            if ($LASTEXITCODE -ne 0) { throw "Could not commit packaged application" }
+            git push origin HEAD:main
+            if ($LASTEXITCODE -ne 0) { throw "Could not push packaged application to main" }
+          } else {
+            Write-Host "Packaged application is already current on main."
+          }

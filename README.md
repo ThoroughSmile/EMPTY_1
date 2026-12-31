@@ -1,6 +1,6 @@
 # EMPTY1 Local File Access
 
-A Windows companion and Chrome/Edge extension that let ChatGPT read an explicitly requested file from the PC running the browser. The reader accepts a full path on any drive and does not require choosing or configuring a permitted folder.
+A Windows companion and browser extension that let ChatGPT read an explicitly requested file from the PC running the browser. The reader accepts a full path on any drive and does not require choosing or configuring a permitted folder.
 
 ## How it works
 
@@ -25,19 +25,26 @@ The contents are transmitted to ChatGPT as a chat message when requested. This i
 - Files larger than 8 MB require a line-range request. A response is limited to approximately 380,000 characters to keep it under the browser's native-messaging limit.
 - File access follows Windows permissions for the logged-in user. The program does not bypass access controls or request administrator privileges.
 
-## Install
+## Install in Firefox
 
 1. Extract the complete EMPTY1-Local-Access ZIP.
-2. Run EMPTY1.Reader.exe and click Install / Update. This installs the helper for your Windows user and registers it with Chrome and Edge. No folder needs to be selected.
-3. Open Chrome or Edge extensions, enable Developer mode, choose Load unpacked, and select the Extension folder shown by the installer. This is a one-time browser-extension step.
-4. Reload the ChatGPT tab.
+2. Run EMPTY1.Reader.exe and click Install / Update. This installs the helper for your Windows user and registers its Firefox native-messaging host. No folder needs to be selected.
+3. In Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on.
+4. Select Extension/manifest.json from the extracted package (or the installed extension folder shown by the setup program).
+5. Reload the ChatGPT tab.
+
+Firefox temporary add-ons remain installed only until Firefox restarts. For permanent installation, the add-on must be signed by Mozilla and installed as a signed XPI. The extension has a fixed Gecko ID so native messaging remains matched to the helper.
+
+## Chrome and Edge
+
+The package also registers native messaging for Chrome and Edge. In either browser, open the extensions page, enable Developer mode, choose Load unpacked, and select the Extension folder.
 
 The executable is self-contained and requires no separate Python or .NET installation. No terminal commands are required.
 
 ## Remove
 
-Run EMPTY1.Reader.exe and click Uninstall, then remove EMPTY1 Local File Access from the browser extensions page.
+Run EMPTY1.Reader.exe and click Uninstall, then remove EMPTY1 Local File Access from the browser's extensions page (or about:debugging in Firefox).
 
 ## Security
 
-Only the extension ID embedded in the package is registered as a native-messaging client. The helper accepts one operation (read) and returns text. It does not accept shell commands or arbitrary program execution. The extension responds only to explicit read-request markers in new assistant messages on ChatGPT pages; it does not scan the disk or read files on its own.
+Only the fixed add-on ID embedded in the extension manifest is authorized to connect to the Firefox native host. The helper accepts one operation (read) and returns text. It does not accept shell commands or arbitrary program execution. The extension responds only to explicit read-request markers in new assistant messages on ChatGPT pages; it does not scan the disk or read files on its own.

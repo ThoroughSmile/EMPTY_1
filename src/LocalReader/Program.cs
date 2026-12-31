@@ -40,10 +40,11 @@ internal sealed class SetupForm : Form
         Controls.Add(new Label { Text = "ChatGPT can request a file by its full path on any drive or folder your Windows account can access. Read-only: no edits, deletes, or command execution.",
             AutoSize = false, Width = 615, Height = 52, Location = new(26, 64) });
         AddButton("Install / Update", 26, 132, 145, Install);
-        AddButton("Open Chrome extensions", 184, 132, 190, () => Open("chrome://extensions"));
-        AddButton("Open Edge extensions", 386, 132, 180, () => Open("edge://extensions"));
-        AddButton("Copy extension folder", 26, 178, 190, CopyPath);
-        AddButton("Uninstall", 226, 178, 105, Uninstall);
+        AddButton("Open Firefox add-on setup", 184, 132, 190, () => Open("about:debugging#/runtime/this-firefox"));
+        AddButton("Open Chrome extensions", 386, 132, 180, () => Open("chrome://extensions"));
+        AddButton("Open Edge extensions", 26, 178, 180, () => Open("edge://extensions"));
+        AddButton("Copy extension folder", 216, 178, 190, CopyPath);
+        AddButton("Uninstall", 416, 178, 105, Uninstall);
         Controls.Add(status);
         status.Text = "Install once, then load the included browser extension. No folder selection is required.";
     }
@@ -69,15 +70,23 @@ internal sealed class SetupForm : Form
                 File.Copy(sourceExe, installedExe, true);
             CopyDirectory(sourceExtension, ExtensionPath);
 
-            var manifest = new { name = "com.empty1.localreader", description = "EMPTY1 read-only local file access",
+            var chromiumManifest = new { name = "com.empty1.localreader", description = "EMPTY1 read-only local file access",
                 path = installedExe, type = "stdio",
                 allowed_origins = new[] { "chrome-extension://hhoeffbcgaeichemalnloimkgonbjndl/" } };
-            var manifestPath = Path.Combine(Home, "native-host.json");
-            File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
-            Register(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", manifestPath);
-            Register(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", manifestPath);
-            status.Text = "Installed. Load the included Extension folder in Chrome or Edge.";
-            MessageBox.Show(this, "Installed for your Windows account.\n\nNext: open Chrome or Edge extensions, enable Developer mode, select Load unpacked, and choose:\n\n" + ExtensionPath,
+            var chromiumManifestPath = Path.Combine(Home, "native-host-chromium.json");
+            File.WriteAllText(chromiumManifestPath, JsonSerializer.Serialize(chromiumManifest, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            Register(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", chromiumManifestPath);
+            Register(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", chromiumManifestPath);
+
+            var firefoxManifest = new { name = "com.empty1.localreader", description = "EMPTY1 read-only local file access",
+                path = installedExe, type = "stdio",
+                allowed_extensions = new[] { "empty1-local-access@mozilla.org" } };
+            var firefoxManifestPath = Path.Combine(Home, "native-host-firefox.json");
+            File.WriteAllText(firefoxManifestPath, JsonSerializer.Serialize(firefoxManifest, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            Register(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", firefoxManifestPath);
+
+            status.Text = "Installed. Load the included Extension folder in Firefox.";
+            MessageBox.Show(this, "Installed for your Windows account.\n\nIn Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on. Select this file:\n\n" + Path.Combine(ExtensionPath, "manifest.json") + "\n\nFirefox temporary add-ons must be reloaded after Firefox restarts.",
                 "EMPTY1 installed", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "EMPTY1 setup error", MessageBoxButtons.OK, MessageBoxIcon.Error); }
@@ -100,6 +109,7 @@ internal sealed class SetupForm : Form
         if (MessageBox.Show(this, "Remove EMPTY1 local access from this PC?", "Uninstall", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         try
         {
+            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", false);
             Registry.CurrentUser.DeleteSubKeyTree(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", false);
             Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", false);
             if (Directory.Exists(Home)) Directory.Delete(Home, true);

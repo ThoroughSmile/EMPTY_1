@@ -34,6 +34,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "content.js syntax check failed" }
           $manifest = Get-Content Extension/manifest.json -Raw | ConvertFrom-Json
           if ($manifest.manifest_version -ne 3) { throw "Unexpected extension manifest version" }
+          if ($manifest.browser_specific_settings.gecko.id -ne "empty1-local-access@mozilla.org") { throw "Firefox add-on ID is missing or incorrect" }
+          if ($manifest.background.scripts -notcontains "background.js") { throw "Firefox background script is missing" }
 
       - name: Publish self-contained Windows application
         shell: pwsh

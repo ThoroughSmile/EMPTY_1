@@ -14,7 +14,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }, response => {
     const lastError = chrome.runtime.lastError;
     if (lastError) {
-      sendResponse({ ok: false, error: "The Windows reader could not be started or connected: " + lastError.message + ". Check the registered native-host manifest and installed Runtime folder." });
+      sendResponse({ ok: false, error: "Firefox could not launch the EMPTY1 native host: " + lastError.message + ". The native-host manifest points to the installed Runtime executable; confirm that Runtime contains EMPTY1.Reader.exe and its .NET runtime files." });
       return;
     }
     sendResponse(response || { ok: false, error: "The Windows reader returned no response." });

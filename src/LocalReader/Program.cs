@@ -280,6 +280,15 @@ internal static class RuntimeDeployment
             if (!string.Equals(Path.GetFullPath(sourceFile), Path.GetFullPath(targetFile), StringComparison.OrdinalIgnoreCase))
                 File.Copy(sourceFile, targetFile, true);
         }
+
+        foreach (var sourceSubdirectory in Directory.GetDirectories(sourceDirectory))
+        {
+            // The browser extension is installed beside Runtime, not inside the native host folder.
+            if (string.Equals(Path.GetFileName(sourceSubdirectory), "Extension", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var targetSubdirectory = Path.Combine(destinationDirectory, Path.GetFileName(sourceSubdirectory));
+            CopyFiles(sourceSubdirectory, targetSubdirectory);
+        }
     }
 }
 
@@ -414,20 +423,26 @@ internal static class SelfTest
             string runtimeSource = Path.Combine(root, "runtime-source"); Directory.CreateDirectory(runtimeSource);
             File.WriteAllText(Path.Combine(runtimeSource, "EMPTY1.Reader.exe"), "native-host");
             File.WriteAllText(Path.Combine(runtimeSource, "EMPTY1.Reader.dll"), "managed-assembly");
+            Directory.CreateDirectory(Path.Combine(runtimeSource, "fr"));
+            File.WriteAllText(Path.Combine(runtimeSource, "fr", "resources.dll"), "satellite-assembly");
+            Directory.CreateDirectory(Path.Combine(runtimeSource, "Extension"));
+            File.WriteAllText(Path.Combine(runtimeSource, "Extension", "manifest.json"), "{}");
             string runtimeTarget = Path.Combine(root, "Runtime");
             RuntimeDeployment.CopyFiles(runtimeSource, runtimeTarget);
             if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.exe")) != "native-host") return 5;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.dll")) != "managed-assembly") return 6;
+            if (File.ReadAllText(Path.Combine(runtimeTarget, "fr", "resources.dll")) != "satellite-assembly") return 7;
+            if (Directory.Exists(Path.Combine(runtimeTarget, "Extension"))) return 8;
             var request = JsonSerializer.SerializeToUtf8Bytes(new { action = "read", path = file });
             var frame = new byte[4 + request.Length]; BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), request.Length); request.CopyTo(frame.AsSpan(4));
             using var input = new MemoryStream(frame); using var output = new MemoryStream();
-            if (NativeHost.Process(input, output) != 0) return 7;
+            if (NativeHost.Process(input, output) != 0) return 9;
             var bytes = output.ToArray(); int size = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0, 4));
             var response = JsonSerializer.Deserialize<Response>(bytes.AsSpan(4, size), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (response is null || !response.Ok || response.Content != "one\ntwo\nthree") return 8;
+            if (response is null || !response.Ok || response.Content != "one\ntwo\nthree") return 10;
             return 0;
         }
-        catch { return 9; }
+        catch { return 11; }
         finally { try { Directory.Delete(root, true); } catch { } }
     }
 }

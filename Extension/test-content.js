@@ -9,7 +9,7 @@ const sent = [];
 const logs = [];
 const intervals = [];
 const body = {
-  innerText: "Existing conversation text",
+  innerText: "Existing conversation text\n[[EMPTY1_READ D:\\old\\file.txt]]",
   appendChild() {},
 };
 const document = {
@@ -51,7 +51,6 @@ vm.runInNewContext(source, context, { filename: "content.js" });
 assert.equal(intervals.length, 1, "Conversation scanner should be scheduled");
 
 // Existing commands must not replay when the extension is loaded.
-body.innerText += "\n[[EMPTY1_READ D:\\old\\file.txt]]";
 intervals[0]();
 assert.equal(sent.length, 0, "Old conversation commands must be ignored");
 

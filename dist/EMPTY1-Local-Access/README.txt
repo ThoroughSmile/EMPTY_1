@@ -28,7 +28,7 @@ The contents are transmitted to ChatGPT as a chat message when requested. This i
 
 1. Download **Code → Download ZIP** from `main` and extract it.
 2. Open `dist/EMPTY1-Local-Access/` and run `EMPTY1.Reader.exe`.
-3. Click **Install / Update**. This installs the helper for your Windows user and registers its Firefox native-messaging host. No folder needs to be selected.
+3. Click **Install / Update**. This installs the helper under `D:\AI\EMPTY1\LocalAccess` and registers its Firefox native-messaging host. No folder needs to be selected. The installer refuses to silently fall back to C: if D: is unavailable.
 4. In Firefox, open `about:debugging`, choose **This Firefox**, then **Load Temporary Add-on**.
 5. Select `manifest.json` from `%LOCALAPPDATA%\EMPTY1\LocalAccess\Extension\`.
 6. Reload the ChatGPT tab.

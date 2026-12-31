@@ -1,0 +1,63 @@
+name: EMPTY_1 hosted execution
+
+on:
+  workflow_call:
+    inputs:
+      task_file:
+        description: Relative path to an EMPTY_1 JSON task manifest in the caller repository.
+        required: false
+        type: string
+        default: .empty1/task.json
+      python_version:
+        description: Python version installed on each runner.
+        required: false
+        type: string
+        default: "3.12"
+
+permissions:
+  contents: read
+
+jobs:
+  execute:
+    name: Execute on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out the caller repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check out EMPTY_1 runner
+        uses: actions/checkout@v6
+        with:
+          repository: ThoroughSmile/EMPTY_1
+          ref: free-plan-browser
+          path: .empty1-tools
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Execute task manifest
+        env:
+          EMPTY1_TASK_FILE: ${{ inputs.task_file }}
+          EMPTY1_RESULTS_DIR: .empty1-results
+        run: python .empty1-tools/runner/execute.py
+
+      - name: Upload execution results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: empty1-results-${{ matrix.os }}
+          path: .empty1-results/
+          if-no-files-found: warn
+          retention-days: 14

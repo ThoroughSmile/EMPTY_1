@@ -1,0 +1,17 @@
+name: EMPTY_1 self-test
+
+on:
+  push:
+    branches:
+      - free-plan-browser
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  execute:
+    uses: ThoroughSmile/EMPTY_1/.github/workflows/hosted-runner.yml@free-plan-browser
+    with:
+      task_file: .empty1/task.json
+      python_version: "3.12"

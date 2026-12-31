@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "EMPTY1 Local File Access",
+  "version": "0.2.0",
+  "description": "Lets ChatGPT read explicitly requested files by absolute path from your Windows account.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3i88IWbfQuRhhUgSN7vcEe7+Hjycw6ckkzPmt7nhCqg56xqD03C1iqeGBq/s06GqhrN0kjB+7JbH0CmwVRHzF6kxkP/1zfcJod9s52yA2loyrDmB92DeqVRDUScQ29fRVyGRyY+kSJIo7QreC/7G+24vi4YerDUrTM3KlxwMd6ASE8WEfkxSz+GrkPj1bRPP8e0HhozY79vM6k103wLuSBULJM4cqI8NE1fuW1QY1EcjI5Te0HZcxzPFd5oEjY50mMwSPc4Q5FfcmDtO88L2YTNps1qU1mfMCLFDHN6WaDDR/mwXP7Tpf4Pluk2d8fEc117S2rZ0E+Ea0r6FONVqawIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "host_permissions": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": { "default_title": "EMPTY1 Local File Access" }
+}

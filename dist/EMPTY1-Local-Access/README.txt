@@ -29,7 +29,7 @@ The contents are transmitted to ChatGPT as a chat message when requested. This i
 1. Download **Code → Download ZIP** from `main` and extract it.
 2. Open `dist/EMPTY1-Local-Access/` and run `EMPTY1.Reader.exe`.
 3. Click **Install / Update**. A Windows folder picker opens. Choose the parent folder where you want EMPTY1 installed; the program creates an `EMPTY1-LocalAccess` folder inside it. No drive or destination is preselected on a first install. The selected location is remembered for later updates.
-4. After installation, File Explorer opens the `Extension` folder. In Firefox, open `about:debugging`, choose **This Firefox**, then **Load Temporary Add-on**.
+4. After installation, EMPTY1 places the complete native-host executable and its required .NET runtime files together in the selected `EMPTY1-LocalAccess\Runtime` folder. The Firefox extension is in the sibling `Extension` folder. File Explorer opens the `Extension` folder. In Firefox, open `about:debugging`, choose **This Firefox**, then **Load Temporary Add-on**.
 5. In Firefox's file picker, select `manifest.json` from the Extension folder that File Explorer opened.
 6. Reload the ChatGPT tab.
 
@@ -43,7 +43,7 @@ The included program is self-contained and requires no separate Python or .NET i
 
 ## Remove
 
-Run `EMPTY1.Reader.exe` from the downloaded package or installed folder and click **Uninstall**, then remove EMPTY1 Local File Access from the browser's extensions page (or `about:debugging` in Firefox). Uninstall removes only EMPTY1's known files and leaves other files in the selected folder untouched.
+Run `EMPTY1.Reader.exe` from the extracted downloaded package and click **Uninstall**, then remove EMPTY1 Local File Access from the browser's extensions page (or `about:debugging` in Firefox). The copy under the installed `Runtime` folder is used by Firefox as the background native host; use the downloaded package to manage or uninstall EMPTY1. Uninstall removes EMPTY1's known files and its dedicated `Runtime` folder, leaving other files in the selected parent folder untouched.
 
 ## Security
 

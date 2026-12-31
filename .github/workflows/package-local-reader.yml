@@ -33,14 +33,18 @@ jobs:
           New-Item -ItemType Directory -Force package/Extension | Out-Null
           Copy-Item Extension/* package/Extension/ -Recurse -Force
           Copy-Item README.md package/README.txt
-          Compress-Archive -Path package/* -DestinationPath EMPTY1-Local-Reader.zip -Force
 
       - name: Test file reader path restrictions
         shell: pwsh
         run: |
-          & "$PWD/package/EMPTY1.Reader.exe" --self-test
-          if ($LASTEXITCODE -ne 0) { throw "Local reader self-test failed with exit code $LASTEXITCODE" }
-          Write-Host "Local reader self-test passed."
+          $test = Start-Process -FilePath "$PWD/package/EMPTY1.Reader.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw "Local reader self-test failed with exit code $($test.ExitCode)" }
+          Write-Host "Local reader self-test and native messaging round-trip passed."
+
+      - name: Create downloadable package
+        shell: pwsh
+        run: |
+          Compress-Archive -Path package/* -DestinationPath EMPTY1-Local-Reader.zip -Force
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v4

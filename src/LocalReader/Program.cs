@@ -432,6 +432,9 @@ internal static class SelfTest
         var temp = Path.Combine(Path.GetTempPath(), "EMPTY1-Reader-Test-" + Guid.NewGuid().ToString("N"));
         var root = Path.Combine(temp, "allowed");
         Directory.CreateDirectory(root);
+        var configPath = Path.Combine(AppContext.BaseDirectory, "config.json");
+        var previousConfig = File.Exists(configPath) ? File.ReadAllBytes(configPath) : null;
+
         try
         {
             File.WriteAllText(Path.Combine(root, "sample.txt"), "reader test content");
@@ -450,11 +453,73 @@ internal static class SelfTest
             var blocked = LocalFileReader.Read(root, "blocked.exe");
             if (blocked.Ok) return 4;
 
+            // Exercise the actual Chrome native-messaging stdio protocol, including
+            // the WinExe process that the browser will launch.
+            File.WriteAllText(configPath, JsonSerializer.Serialize(new { root }));
+            var request = JsonSerializer.SerializeToUtf8Bytes(new { action = "read", path = "sample.txt" });
+            var frame = new byte[4 + request.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), request.Length);
+            request.CopyTo(frame.AsSpan(4));
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = Environment.ProcessPath ?? throw new InvalidOperationException("Executable path unavailable."),
+                Arguments = "--native-host",
+                WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+
+            using var child = Process.Start(psi) ?? throw new InvalidOperationException("Could not start native host test process.");
+            child.StandardInput.BaseStream.Write(frame);
+            child.StandardInput.BaseStream.Flush();
+            child.StandardInput.Close();
+
+            Span<byte> responseHeader = stackalloc byte[4];
+            ReadExactly(child.StandardOutput.BaseStream, responseHeader);
+            var responseLength = BinaryPrimitives.ReadInt32LittleEndian(responseHeader);
+            if (responseLength < 2 || responseLength > 900 * 1024) return 5;
+            var responseBytes = new byte[responseLength];
+            ReadExactly(child.StandardOutput.BaseStream, responseBytes);
+
+            if (!child.WaitForExit(5000)) return 6;
+            if (child.ExitCode != 0) return 7;
+
+            using var response = JsonDocument.Parse(responseBytes);
+            if (!response.RootElement.GetProperty("ok").GetBoolean()) return 8;
+            if (response.RootElement.GetProperty("content").GetString() != "reader test content") return 9;
+
             return 0;
+        }
+        catch
+        {
+            return 10;
         }
         finally
         {
+            try
+            {
+                if (previousConfig is null)
+                    File.Delete(configPath);
+                else
+                    File.WriteAllBytes(configPath, previousConfig);
+            }
+            catch { }
             try { Directory.Delete(temp, true); } catch { }
+        }
+    }
+
+    private static void ReadExactly(Stream stream, Span<byte> buffer)
+    {
+        var offset = 0;
+        while (offset < buffer.Length)
+        {
+            var read = stream.Read(buffer[offset..]);
+            if (read == 0) throw new EndOfStreamException();
+            offset += read;
         }
     }
 }

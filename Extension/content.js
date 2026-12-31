@@ -135,10 +135,11 @@
         if (node.nodeType === Node.ELEMENT_NODE)
           getAssistantMessages(node).forEach(inspect);
       }
-      if (record.target?.nodeType === Node.ELEMENT_NODE) {
-        const message = record.target.closest?.('[data-message-author-role="assistant"]');
-        if (message) inspect(message);
-      }
+      const target = record.target?.nodeType === Node.ELEMENT_NODE
+        ? record.target
+        : record.target?.parentElement;
+      const message = target?.closest?.('[data-message-author-role="assistant"]');
+      if (message) inspect(message);
     }
   });
 

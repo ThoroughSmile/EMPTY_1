@@ -13,10 +13,15 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length > 0 && args[0] == "--native-host")
-            return NativeHost.Process(Console.OpenStandardInput(), Console.OpenStandardOutput());
         if (args.Length > 0 && args[0] == "--self-test")
             return SelfTest.Run();
+
+        // Firefox launches native hosts with the native-manifest path and add-on ID.
+        // Chromium launches them with the extension origin and (on Windows) parent-window.
+        // Neither browser passes our application's former invented --native-host switch.
+        if (args.Length > 0)
+            return NativeHost.Process(Console.OpenStandardInput(), Console.OpenStandardOutput());
+
         ApplicationConfiguration.Initialize();
         Application.Run(new SetupForm());
         return 0;
@@ -440,9 +445,70 @@ internal static class SelfTest
             var bytes = output.ToArray(); int size = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0, 4));
             var response = JsonSerializer.Deserialize<Response>(bytes.AsSpan(4, size), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (response is null || !response.Ok || response.Content != "one\ntwo\nthree") return 10;
+
+            // Launch the actual published executable with Firefox's documented arguments,
+            // then exchange a length-prefixed request over the inherited standard streams.
+            if (!NativeHostProcessTest(root, file)) return 12;
             return 0;
         }
-        catch { return 11; }
+        catch { return 13; }
         finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
+    private static bool NativeHostProcessTest(string root, string file)
+    {
+        try
+        {
+            string hostManifest = Path.Combine(root, "native-host-test.json");
+            File.WriteAllText(hostManifest, "{}");
+            var request = JsonSerializer.SerializeToUtf8Bytes(new { action = "read", path = file });
+            var frame = new byte[4 + request.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), request.Length);
+            request.CopyTo(frame.AsSpan(4));
+
+            var start = new ProcessStartInfo
+            {
+                FileName = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the current executable."),
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            // Firefox native messaging passes these two arguments on Windows.
+            start.ArgumentList.Add(hostManifest);
+            start.ArgumentList.Add("empty1-local-access@mozilla.org");
+
+            using var process = Process.Start(start);
+            if (process is null) return false;
+
+            process.StandardInput.BaseStream.Write(frame);
+            process.StandardInput.BaseStream.Flush();
+            process.StandardInput.Close();
+
+            Span<byte> responseHeader = stackalloc byte[4];
+            ReadExactly(process.StandardOutput.BaseStream, responseHeader);
+            int responseSize = BinaryPrimitives.ReadInt32LittleEndian(responseHeader);
+            if (responseSize < 2 || responseSize > 900 * 1024) return false;
+            var responseBytes = new byte[responseSize];
+            ReadExactly(process.StandardOutput.BaseStream, responseBytes);
+            if (!process.WaitForExit(5000) || process.ExitCode != 0) return false;
+
+            var actual = JsonSerializer.Deserialize<Response>(responseBytes,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return actual is not null && actual.Ok && actual.Content == "one\ntwo\nthree";
+        }
+        catch { return false; }
+    }
+
+    private static void ReadExactly(Stream stream, Span<byte> data)
+    {
+        int offset = 0;
+        while (offset < data.Length)
+        {
+            int count = stream.Read(data[offset..]);
+            if (count == 0) throw new EndOfStreamException();
+            offset += count;
+        }
     }
 }

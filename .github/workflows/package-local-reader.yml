@@ -2,7 +2,7 @@ name: Package EMPTY1 Local File Access
 
 on:
   push:
-    branches: [local-file-access]
+    branches: [main]
     paths:
       - "src/LocalReader/**"
       - "Extension/**"

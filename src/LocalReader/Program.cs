@@ -88,10 +88,13 @@ internal sealed class SetupForm : Form
                 throw new InvalidOperationException("The EMPTY1-LocalAccess folder already exists and is not the installation location saved by this program. Choose another parent folder so existing files are not overwritten.");
 
             Directory.CreateDirectory(newHome);
-            var installedExe = Path.Combine(newHome, "EMPTY1.Reader.exe");
+            var runtimeDirectory = Path.Combine(newHome, "Runtime");
+            if (Directory.Exists(runtimeDirectory) && !sameAsPrevious && Directory.EnumerateFileSystemEntries(runtimeDirectory).Any())
+                throw new InvalidOperationException("The Runtime folder already exists and is not part of the saved EMPTY1 installation. Choose another parent folder so existing files are not overwritten.");
+
+            RuntimeDeployment.CopyFiles(Path.GetDirectoryName(sourceExe)!, runtimeDirectory);
+            var installedExe = Path.Combine(runtimeDirectory, Path.GetFileName(sourceExe));
             var newExtensionPath = Path.Combine(newHome, "Extension");
-            if (!PathsEqual(sourceExe, installedExe))
-                File.Copy(sourceExe, installedExe, true);
             if (!PathsEqual(sourceExtension, newExtensionPath))
                 CopyDirectory(sourceExtension, newExtensionPath);
 
@@ -241,6 +244,9 @@ internal sealed class SetupForm : Form
         var extension = Path.Combine(home, "Extension");
         if (Directory.Exists(extension) && !Directory.EnumerateFileSystemEntries(extension).Any())
             Directory.Delete(extension);
+        var runtime = Path.Combine(home, "Runtime");
+        if (Directory.Exists(runtime))
+            Directory.Delete(runtime, true);
         if (!Directory.EnumerateFileSystemEntries(home).Any())
             Directory.Delete(home);
     }
@@ -258,6 +264,22 @@ internal sealed class SetupForm : Form
     {
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch { }
+    }
+}
+
+internal static class RuntimeDeployment
+{
+    public static void CopyFiles(string sourceDirectory, string destinationDirectory)
+    {
+        if (!Directory.Exists(sourceDirectory))
+            throw new DirectoryNotFoundException("The application runtime folder is missing: " + sourceDirectory);
+        Directory.CreateDirectory(destinationDirectory);
+        foreach (var sourceFile in Directory.GetFiles(sourceDirectory))
+        {
+            var targetFile = Path.Combine(destinationDirectory, Path.GetFileName(sourceFile));
+            if (!string.Equals(Path.GetFullPath(sourceFile), Path.GetFullPath(targetFile), StringComparison.OrdinalIgnoreCase))
+                File.Copy(sourceFile, targetFile, true);
+        }
     }
 }
 
@@ -389,16 +411,23 @@ internal static class SelfTest
             var range = Reader.Read(new Request { Action = "read", Path = file, StartLine = 2, EndLine = 3 }); if (!range.Ok || range.Content != "two\nthree") return 2;
             if (Reader.Read(new Request { Action = "read", Path = "relative.txt" }).Ok) return 3;
             string binary = Path.Combine(root, "x.bin"); File.WriteAllBytes(binary, new byte[] { 0, 1, 0, 255 }); if (Reader.Read(new Request { Action = "read", Path = binary }).Ok) return 4;
+            string runtimeSource = Path.Combine(root, "runtime-source"); Directory.CreateDirectory(runtimeSource);
+            File.WriteAllText(Path.Combine(runtimeSource, "EMPTY1.Reader.exe"), "native-host");
+            File.WriteAllText(Path.Combine(runtimeSource, "EMPTY1.Reader.dll"), "managed-assembly");
+            string runtimeTarget = Path.Combine(root, "Runtime");
+            RuntimeDeployment.CopyFiles(runtimeSource, runtimeTarget);
+            if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.exe")) != "native-host") return 5;
+            if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.dll")) != "managed-assembly") return 6;
             var request = JsonSerializer.SerializeToUtf8Bytes(new { action = "read", path = file });
             var frame = new byte[4 + request.Length]; BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), request.Length); request.CopyTo(frame.AsSpan(4));
             using var input = new MemoryStream(frame); using var output = new MemoryStream();
-            if (NativeHost.Process(input, output) != 0) return 5;
+            if (NativeHost.Process(input, output) != 0) return 7;
             var bytes = output.ToArray(); int size = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0, 4));
             var response = JsonSerializer.Deserialize<Response>(bytes.AsSpan(4, size), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (response is null || !response.Ok || response.Content != "one\ntwo\nthree") return 6;
+            if (response is null || !response.Ok || response.Content != "one\ntwo\nthree") return 8;
             return 0;
         }
-        catch { return 7; }
+        catch { return 9; }
         finally { try { Directory.Delete(root, true); } catch { } }
     }
 }

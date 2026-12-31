@@ -14,7 +14,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }, response => {
     const lastError = chrome.runtime.lastError;
     if (lastError) {
-      sendResponse({ ok: false, error: "The Windows reader is not connected. Run EMPTY1.Reader.exe and complete the browser setup." });
+      sendResponse({ ok: false, error: "The Windows reader could not be started or connected: " + lastError.message + ". Check the registered native-host manifest and installed Runtime folder." });
       return;
     }
     sendResponse(response || { ok: false, error: "The Windows reader returned no response." });

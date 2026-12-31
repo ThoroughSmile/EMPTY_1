@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using System.Security.Principal;
 
 namespace EMPTY1.LocalReader;
 
@@ -16,9 +17,13 @@ internal static class Program
         if (args.Length > 0 && args[0] == "--self-test")
             return SelfTest.Run();
 
-        // Firefox launches native hosts with the native-manifest path and add-on ID.
-        // Chromium launches them with the extension origin and (on Windows) parent-window.
-        // Neither browser passes our application's former invented --native-host switch.
+        if (args.Length > 1 && args[0] == "--elevated-execute")
+            return ElevatedRunner.Run(args[1]);
+
+        if (args.Length > 1 && args[0] == "--process-supervisor")
+            return ProcessSupervisor.Run(args[1]);
+
+        // Browser native messaging arguments select the stdio protocol.
         if (args.Length > 0)
             return NativeHost.Process(Console.OpenStandardInput(), Console.OpenStandardOutput());
 
@@ -33,14 +38,17 @@ internal sealed class SetupForm : Form
     private const string SettingsKey = @"Software\EMPTY1\LocalAccess";
     private string Home { get; set; } = LoadStoredHome();
     private string ExtensionPath => Path.Combine(Home, "Extension");
-    private readonly Label status = new() { Location = new(25, 224), Width = 640, Height = 42 };
+    private readonly Label status = new() { Location = new(25, 398), Width = 640, Height = 42 };
+    private readonly CheckBox restrictWorkspace = new() { Text = "Restrict operations to this project folder (Advanced)", Location = new(26, 263), AutoSize = true };
+    private readonly TextBox workspacePath = new() { Location = new(26, 294), Width = 500 };
+
 
     public SetupForm()
     {
-        Text = "EMPTY1 Local File Access";
-        Width = 700; Height = 325; MinimumSize = new(660, 285);
+        Text = "EMPTY1 Local Development Tools";
+        Width = 700; Height = 480; MinimumSize = new(660, 440);
         StartPosition = FormStartPosition.CenterScreen;
-        Controls.Add(new Label { Text = "Let ChatGPT read files on this PC", AutoSize = true,
+        Controls.Add(new Label { Text = "Let ChatGPT work with files and programs on this PC", AutoSize = true,
             Font = new("Segoe UI", 15, System.Drawing.FontStyle.Bold), Location = new(24, 20) });
         Controls.Add(new Label { Text = "Install / Update opens a Windows folder picker. Choose where EMPTY1 should be placed; no drive or folder is preselected for a first install.",
             AutoSize = false, Width = 645, Height = 48, Location = new(26, 64) });
@@ -50,6 +58,15 @@ internal sealed class SetupForm : Form
         AddButton("Open Chrome extensions", 26, 178, 180, () => Open("chrome://extensions"));
         AddButton("Open Edge extensions", 216, 178, 180, () => Open("edge://extensions"));
         AddButton("Uninstall", 416, 178, 105, Uninstall);
+        Controls.Add(new Label { Text = "Advanced workspace permissions", AutoSize = true,
+            Font = new("Segoe UI", 10, System.Drawing.FontStyle.Bold), Location = new(26, 232) });
+        Controls.Add(restrictWorkspace);
+        Controls.Add(workspacePath);
+        AddButton("Browse…", 540, 291, 100, BrowseWorkspace);
+        AddButton("Save workspace settings", 26, 336, 190, SaveWorkspaceSettings);
+        var workspace = WorkspacePolicy.Load();
+        restrictWorkspace.Checked = workspace.Restricted;
+        workspacePath.Text = workspace.Folder;
         Controls.Add(status);
         status.Text = string.IsNullOrWhiteSpace(Home)
             ? "Choose an install location when you click Install / Update."
@@ -106,7 +123,7 @@ internal sealed class SetupForm : Form
             var chromiumManifest = new
             {
                 name = "com.empty1.localreader",
-                description = "EMPTY1 read-only local file access",
+                description = "EMPTY1 local development tools",
                 path = installedExe,
                 type = "stdio",
                 allowed_origins = new[] { "chrome-extension://hhoeffbcgaeichemalnloimkgonbjndl/" }
@@ -147,6 +164,42 @@ internal sealed class SetupForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(this, ex.Message, "EMPTY1 setup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void BrowseWorkspace()
+    {
+        using var picker = new FolderBrowserDialog
+        {
+            Description = "Choose the project folder to restrict EMPTY1 to. This restriction is optional.",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = false
+        };
+        if (Directory.Exists(workspacePath.Text))
+            picker.SelectedPath = workspacePath.Text;
+        if (picker.ShowDialog(this) == DialogResult.OK)
+            workspacePath.Text = picker.SelectedPath;
+    }
+
+    private void SaveWorkspaceSettings()
+    {
+        try
+        {
+            string folder = workspacePath.Text.Trim();
+            if (restrictWorkspace.Checked)
+            {
+                if (folder.Length == 0 || !Path.IsPathFullyQualified(folder) || !Directory.Exists(folder))
+                    throw new InvalidOperationException("Choose an existing project folder, or turn off the restriction.");
+            }
+            WorkspacePolicy.Save(restrictWorkspace.Checked, folder);
+            status.Text = restrictWorkspace.Checked
+                ? "Workspace restriction enabled: " + folder + ". Operations outside it request permission."
+                : "Workspace restriction disabled. Operations can access any location your Windows account can access.";
+            MessageBox.Show(this, status.Text, "EMPTY1 workspace settings", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "EMPTY1 workspace settings", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -238,7 +291,8 @@ internal sealed class SetupForm : Form
             "native-host-firefox.json",
             Path.Combine("Extension", "manifest.json"),
             Path.Combine("Extension", "background.js"),
-            Path.Combine("Extension", "content.js")
+            Path.Combine("Extension", "content.js"),
+            Path.Combine("Extension", "test-content.js")
         };
         foreach (var relative in files)
         {
@@ -297,17 +351,55 @@ internal static class RuntimeDeployment
     }
 }
 
-internal sealed class Request { public string? Action { get; set; } public string? Path { get; set; } public int? StartLine { get; set; } public int? EndLine { get; set; } }
+internal sealed class Request
+{
+    public string? Action { get; set; }
+    public string? Path { get; set; }
+    public int? StartLine { get; set; }
+    public int? EndLine { get; set; }
+    public string? DestinationPath { get; set; }
+    public string? Query { get; set; }
+    public string? SearchText { get; set; }
+    public string? Pattern { get; set; }
+    public bool Recursive { get; set; }
+    public string? Content { get; set; }
+    public bool Overwrite { get; set; }
+    public string? FindText { get; set; }
+    public string? ReplaceText { get; set; }
+    public bool ReplaceAll { get; set; }
+    public string? FileName { get; set; }
+    public string[]? Arguments { get; set; }
+    public string? WorkingDirectory { get; set; }
+    public int? TimeoutMs { get; set; }
+    public bool Background { get; set; }
+    public bool RunAsAdmin { get; set; }
+    public string? JobId { get; set; }
+}
 internal sealed class Response
 {
-    public bool Ok { get; init; } public string? Path { get; init; } public string? Content { get; init; }
-    public long? SizeBytes { get; init; } public string? ModifiedUtc { get; init; } public bool Truncated { get; init; } public string? Error { get; init; }
+    public bool Ok { get; init; }
+    public string? Path { get; init; }
+    public string? Content { get; init; }
+    public long? SizeBytes { get; init; }
+    public string? ModifiedUtc { get; init; }
+    public bool Truncated { get; init; }
+    public string? Error { get; init; }
+    public string[]? Items { get; init; }
+    public string[]? Matches { get; init; }
+    public string? Stdout { get; init; }
+    public string? Stderr { get; init; }
+    public int? ProcessId { get; init; }
+    public int? ExitCode { get; init; }
+    public string? ProcessState { get; init; }
+    public string? JobId { get; init; }
+    public string? StartedUtc { get; init; }
+    public string? FinishedUtc { get; init; }
     public static Response Fail(string message) => new() { Ok = false, Error = message };
 }
 
 internal static class NativeHost
 {
-    private const int MaxRequest = 64 * 1024, MaxResponse = 900 * 1024;
+    private const int MaxRequest = 512 * 1024, MaxResponse = 1024 * 1024;
     public static int Process(Stream input, Stream output)
     {
         try
@@ -317,8 +409,8 @@ internal static class NativeHost
             if (size < 2 || size > MaxRequest) return Write(output, Response.Fail("Invalid request size."));
             var json = new byte[size]; ReadExactly(input, json);
             var request = JsonSerializer.Deserialize<Request>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (request?.Action != "read") return Write(output, Response.Fail("Only the read action is supported."));
-            return Write(output, Reader.Read(request));
+            if (request is null) return Write(output, Response.Fail("Invalid request."));
+            return Write(output, DevelopmentTools.Execute(request));
         }
         catch { return 1; }
     }
@@ -449,7 +541,8 @@ internal static class SelfTest
             // Launch the actual published executable with Firefox's documented arguments,
             // then exchange a length-prefixed request over the inherited standard streams.
             if (!NativeHostProcessTest(root, file)) return 12;
-            return 0;
+            int developmentTests = DevelopmentToolsSelfTest.Run();
+            return developmentTests;
         }
         catch { return 13; }
         finally { try { Directory.Delete(root, true); } catch { } }
@@ -512,3 +605,817 @@ internal static class SelfTest
         }
     }
 }
+
+
+internal static class DevelopmentTools
+{
+    private const int MaxTextChars = 380_000;
+    private const int MaxSearchFiles = 5000;
+    private const int MaxSearchMatches = 250;
+
+    public static Response Execute(Request request)
+    {
+        try
+        {
+            if (!WorkspacePolicy.Authorize(request, out var reason))
+                return Response.Fail(reason);
+
+            if (request.RunAsAdmin && !ElevatedRunner.IsElevated())
+                return ElevatedRunner.Execute(request);
+
+            return ExecuteCore(request);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Response.Fail("Windows denied access. Check the account permissions or request an administrative run.");
+        }
+        catch (Exception ex)
+        {
+            return Response.Fail("Development operation failed: " + ex.Message);
+        }
+    }
+
+    internal static Response ExecuteCore(Request request)
+    {
+        return (request.Action ?? "").Trim().ToLowerInvariant() switch
+        {
+            "read" => Reader.Read(request),
+            "list" => List(request),
+            "search" => Search(request),
+            "write" or "create" or "update" => Write(request),
+            "replace" or "edit" or "patch" => Replace(request),
+            "copy" => CopyOrMove(request, move: false),
+            "move" => CopyOrMove(request, move: true),
+            "delete" => Delete(request),
+            "mkdir" => MakeDirectory(request),
+            "run" or "build" or "test" or "debug" => Run(request),
+            "start" => ProcessSupervisor.Start(request),
+            "status" => ProcessSupervisor.Status(request),
+            "output" => ProcessSupervisor.Output(request),
+            "stop" => ProcessSupervisor.Stop(request),
+            _ => Response.Fail("Unknown action. Supported actions: read, list, search, write, update, replace, copy, move, delete, mkdir, run, build, test, debug, start, status, output, stop.")
+        };
+    }
+
+    private static Response List(Request request)
+    {
+        string path = RequiredFullPath(request.Path, "directory");
+        if (!Directory.Exists(path)) return Response.Fail("Directory not found: " + path);
+
+        var entries = new List<string>();
+        var option = request.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+        foreach (string directory in Directory.EnumerateDirectories(path, "*", option))
+        {
+            entries.Add("[DIR] " + Path.GetRelativePath(path, directory));
+            if (entries.Count >= 1000) break;
+        }
+        if (entries.Count < 1000)
+        {
+            foreach (string file in Directory.EnumerateFiles(path, "*", option))
+            {
+                var info = new FileInfo(file);
+                entries.Add("[FILE] " + Path.GetRelativePath(path, file) + " (" + info.Length.ToString("N0") + " bytes)");
+                if (entries.Count >= 1000) break;
+            }
+        }
+        return new Response { Ok = true, Path = path, Items = entries.ToArray(), Truncated = entries.Count >= 1000 };
+    }
+
+    private static Response Search(Request request)
+    {
+        string root = RequiredFullPath(request.Path, "search directory");
+        string query = request.Query ?? request.SearchText ?? "";
+        if (query.Length == 0) return Response.Fail("Provide a non-empty search query.");
+        if (!Directory.Exists(root)) return Response.Fail("Directory not found: " + root);
+
+        var matches = new List<string>();
+        int filesScanned = 0;
+        bool truncated = false;
+        var options = request.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+        foreach (string file in Directory.EnumerateFiles(root, request.Pattern ?? "*", options))
+        {
+            if (++filesScanned > MaxSearchFiles) { truncated = true; break; }
+            try
+            {
+                var info = new FileInfo(file);
+                if (info.Length > 2 * 1024 * 1024) continue;
+                string text = File.ReadAllText(file);
+                if (text.Contains('\0')) continue;
+                string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    int index = lines[i].IndexOf(query, StringComparison.OrdinalIgnoreCase);
+                    if (index < 0) continue;
+                    string excerpt = lines[i].Trim();
+                    if (excerpt.Length > 400) excerpt = excerpt[..400];
+                    matches.Add(Path.GetRelativePath(root, file) + ":" + (i + 1) + ": " + excerpt);
+                    if (matches.Count >= MaxSearchMatches) { truncated = true; break; }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (matches.Count >= MaxSearchMatches) break;
+        }
+
+        return new Response
+        {
+            Ok = true,
+            Path = root,
+            Matches = matches.ToArray(),
+            Content = "Scanned " + Math.Min(filesScanned, MaxSearchFiles).ToString("N0") + " files; found " + matches.Count.ToString("N0") + " matching lines.",
+            Truncated = truncated
+        };
+    }
+
+    private static Response Write(Request request)
+    {
+        string path = RequiredFullPath(request.Path, "file");
+        string? parent = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
+            return Response.Fail("The parent directory does not exist: " + parent);
+        if (File.Exists(path) && !request.Overwrite)
+            return Response.Fail("The file already exists. Set overwrite=true to replace it.");
+
+        WriteAtomically(path, request.Content ?? "");
+        return new Response
+        {
+            Ok = true,
+            Path = path,
+            SizeBytes = new FileInfo(path).Length,
+            Content = "File written successfully."
+        };
+    }
+
+    private static Response Replace(Request request)
+    {
+        string path = RequiredFullPath(request.Path, "file");
+        if (!File.Exists(path)) return Response.Fail("File not found: " + path);
+        string find = request.FindText ?? request.SearchText ?? "";
+        if (find.Length == 0) return Response.Fail("Provide findText containing the exact text to replace.");
+        string replacement = request.ReplaceText ?? "";
+        string original = File.ReadAllText(path, Encoding.UTF8);
+        int first = original.IndexOf(find, StringComparison.Ordinal);
+        if (first < 0) return Response.Fail("The requested text was not found. No file changes were made.");
+
+        string updated;
+        int replacements;
+        if (request.ReplaceAll)
+        {
+            replacements = CountOccurrences(original, find);
+            updated = original.Replace(find, replacement, StringComparison.Ordinal);
+        }
+        else
+        {
+            replacements = 1;
+            updated = original[..first] + replacement + original[(first + find.Length)..];
+        }
+
+        WriteAtomically(path, updated);
+        return new Response { Ok = true, Path = path, Content = "Replaced " + replacements + " occurrence(s).", SizeBytes = new FileInfo(path).Length };
+    }
+
+    private static Response CopyOrMove(Request request, bool move)
+    {
+        string source = RequiredFullPath(request.Path, "source");
+        string destination = RequiredFullPath(request.DestinationPath, "destination");
+        if (!File.Exists(source) && !Directory.Exists(source))
+            return Response.Fail("Source does not exist: " + source);
+        string? parent = Path.GetDirectoryName(destination);
+        if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
+            return Response.Fail("Destination parent directory does not exist: " + parent);
+        if ((File.Exists(destination) || Directory.Exists(destination)) && !request.Overwrite)
+            return Response.Fail("Destination already exists. Set overwrite=true to replace it.");
+
+        if (File.Exists(source))
+        {
+            if (Directory.Exists(destination)) return Response.Fail("Destination is a directory.");
+            if (move) File.Move(source, destination, request.Overwrite);
+            else File.Copy(source, destination, request.Overwrite);
+        }
+        else
+        {
+            if (File.Exists(destination)) return Response.Fail("Destination is a file.");
+            if (Directory.Exists(destination) && !request.Overwrite) return Response.Fail("Destination directory already exists.");
+            if (Directory.Exists(destination)) Directory.Delete(destination, true);
+            if (move) Directory.Move(source, destination);
+            else CopyDirectory(source, destination);
+        }
+        return new Response { Ok = true, Path = destination, Content = move ? "Moved successfully." : "Copied successfully." };
+    }
+
+    private static Response Delete(Request request)
+    {
+        string path = RequiredFullPath(request.Path, "path");
+        if (File.Exists(path))
+        {
+            File.Delete(path);
+            return new Response { Ok = true, Path = path, Content = "File deleted." };
+        }
+        if (Directory.Exists(path))
+        {
+            if (request.Recursive) Directory.Delete(path, true);
+            else Directory.Delete(path, false);
+            return new Response { Ok = true, Path = path, Content = "Directory deleted." };
+        }
+        return Response.Fail("Path does not exist: " + path);
+    }
+
+    private static Response MakeDirectory(Request request)
+    {
+        string path = RequiredFullPath(request.Path, "directory");
+        Directory.CreateDirectory(path);
+        return new Response { Ok = true, Path = path, Content = "Directory is ready." };
+    }
+
+    private static Response Run(Request request)
+    {
+        string executable = request.FileName ?? request.Path ?? "";
+        if (string.IsNullOrWhiteSpace(executable)) return Response.Fail("Provide fileName (the executable or command to run).");
+        if (request.Background) return ProcessSupervisor.Start(request);
+        return RunAndCapture(request);
+    }
+
+    internal static Response RunAndCapture(Request request)
+    {
+        string executable = request.FileName ?? request.Path ?? "";
+        int timeout = Math.Clamp(request.TimeoutMs ?? 60_000, 1000, 600_000);
+        string workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
+            ? Environment.CurrentDirectory
+            : RequiredFullPath(request.WorkingDirectory, "working directory");
+        if (!Directory.Exists(workingDirectory)) return Response.Fail("Working directory does not exist: " + workingDirectory);
+
+        var start = CreateStartInfo(executable, request.Arguments, workingDirectory);
+        using var process = new Process { StartInfo = start };
+        try
+        {
+            if (!process.Start()) return Response.Fail("Windows did not start the requested process.");
+            Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+            Task exitTask = process.WaitForExitAsync();
+            bool timedOut = Task.WhenAny(exitTask, Task.Delay(timeout)).GetAwaiter().GetResult() != exitTask;
+            if (timedOut)
+            {
+                try { process.Kill(true); } catch { }
+            }
+            process.WaitForExit();
+            string stdout = Limit(stdoutTask.GetAwaiter().GetResult());
+            string stderr = Limit(stderrTask.GetAwaiter().GetResult());
+            return new Response
+            {
+                Ok = true,
+                ProcessId = process.Id,
+                ExitCode = process.ExitCode,
+                ProcessState = timedOut ? "timedOut" : "completed",
+                Stdout = stdout,
+                Stderr = stderr,
+                Truncated = stdout.Length >= MaxTextChars || stderr.Length >= MaxTextChars,
+                Content = timedOut ? "Process exceeded the " + timeout.ToString("N0") + " ms timeout and was stopped." : "Process finished."
+            };
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            return Response.Fail("Windows could not start '" + executable + "': " + ex.Message);
+        }
+    }
+
+    internal static ProcessStartInfo CreateStartInfo(string executable, string[]? arguments, string workingDirectory)
+    {
+        var start = new ProcessStartInfo
+        {
+            FileName = executable,
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        if (arguments is not null)
+            foreach (string argument in arguments) start.ArgumentList.Add(argument);
+        return start;
+    }
+
+    internal static string RequiredFullPath(string? value, string description)
+    {
+        if (string.IsNullOrWhiteSpace(value)) throw new ArgumentException("Provide an absolute " + description + " path.");
+        if (!Path.IsPathFullyQualified(value)) throw new ArgumentException("Use an absolute " + description + " path: " + value);
+        return Path.GetFullPath(value);
+    }
+
+    private static void WriteAtomically(string path, string content)
+    {
+        string temp = path + ".empty1-" + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, content, new UTF8Encoding(false));
+            File.Move(temp, path, true);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (string file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
+        foreach (string directory in Directory.GetDirectories(source))
+            CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
+    }
+
+    private static int CountOccurrences(string source, string value)
+    {
+        int count = 0, index = 0;
+        while ((index = source.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+        return count;
+    }
+
+    private static string Limit(string value) => value.Length <= MaxTextChars ? value : value[..MaxTextChars] + "\n[EMPTY1 output truncated]";
+}
+
+internal static class WorkspacePolicy
+{
+    private const string SettingsKey = @"Software\EMPTY1\LocalAccess";
+
+    public static (bool Restricted, string Folder) Load()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey, false);
+            bool enabled = key?.GetValue("RestrictToWorkspace", 0) is int flag && flag == 1;
+            string folder = key?.GetValue("WorkspacePath") as string ?? "";
+            return (enabled, folder);
+        }
+        catch { return (false, ""); }
+    }
+
+    public static void Save(bool restricted, string folder)
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey, true)
+            ?? throw new InvalidOperationException("Could not save the workspace safety settings.");
+        key.SetValue("RestrictToWorkspace", restricted ? 1 : 0, Microsoft.Win32.RegistryValueKind.DWord);
+        key.SetValue("WorkspacePath", folder ?? "", Microsoft.Win32.RegistryValueKind.String);
+    }
+
+    public static bool IsWithin(string candidate, string root)
+    {
+        try
+        {
+            string fullCandidate = Path.GetFullPath(candidate);
+            string fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            string relative = Path.GetRelativePath(fullRoot, fullCandidate);
+            return relative == "." ||
+                (!Path.IsPathRooted(relative) &&
+                 relative != ".." &&
+                 !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+                 !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal));
+        }
+        catch { return false; }
+    }
+
+    private static List<string> TouchedPaths(Request request)
+    {
+        var result = new List<string>();
+        void Add(string? path)
+        {
+            if (!string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path))
+                result.Add(Path.GetFullPath(path));
+        }
+
+        string action = (request.Action ?? "").ToLowerInvariant();
+        if (action is "read" or "list" or "search" or "write" or "create" or "update" or "replace" or "edit" or "patch" or "delete" or "mkdir")
+            Add(request.Path);
+        if (action is "copy" or "move")
+        {
+            Add(request.Path);
+            Add(request.DestinationPath);
+        }
+        if (action is "run" or "start" or "build" or "test" or "debug")
+        {
+            Add(request.WorkingDirectory);
+            if (!string.IsNullOrWhiteSpace(request.FileName) && Path.IsPathFullyQualified(request.FileName))
+                Add(request.FileName);
+            else if (!string.IsNullOrWhiteSpace(request.Path) && Path.IsPathFullyQualified(request.Path))
+                Add(request.Path);
+        }
+        if (action is "status" or "output" or "stop")
+            Add(ProcessSupervisor.GetWorkingDirectory(request.JobId));
+        return result;
+    }
+
+    public static bool Authorize(Request request, out string error)
+    {
+        error = "";
+        var settings = Load();
+        var paths = TouchedPaths(request);
+        bool inside = settings.Restricted &&
+            !string.IsNullOrWhiteSpace(settings.Folder) &&
+            paths.Count > 0 &&
+            paths.All(path => IsWithin(path, settings.Folder));
+
+        if (settings.Restricted && !inside)
+        {
+            string target = paths.Count == 0 ? "this operation" : string.Join(Environment.NewLine, paths);
+            string message = "EMPTY1 is configured to restrict work to:\n\n" +
+                (settings.Folder.Length == 0 ? "(No project folder selected)" : settings.Folder) +
+                "\n\nThe requested operation touches a location outside that folder:\n\n" + target +
+                "\n\nAllow this operation once?";
+            if (MessageBox.Show(message, "EMPTY1 workspace permission", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                error = "Permission was not granted for this operation outside the selected project folder.";
+                return false;
+            }
+        }
+
+        if (request.RunAsAdmin && !inside)
+        {
+            string details = request.FileName ?? request.Path ?? request.Action ?? "administrative operation";
+            if (MessageBox.Show("Allow this administrative operation once?\n\n" + details,
+                "EMPTY1 administrative permission", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                error = "Administrative permission was not granted.";
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+internal static class ElevatedRunner
+{
+    public static bool IsElevated()
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+
+    public static Response Execute(Request request)
+    {
+        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EMPTY1", "Elevated");
+        Directory.CreateDirectory(root);
+        string id = Guid.NewGuid().ToString("N");
+        string requestPath = Path.Combine(root, id + ".request.json");
+        string responsePath = Path.Combine(root, id + ".response.json");
+        File.WriteAllText(requestPath, JsonSerializer.Serialize(request), new UTF8Encoding(false));
+        try
+        {
+            string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate EMPTY1.Reader.exe.");
+            var start = new ProcessStartInfo
+            {
+                FileName = executable,
+                Arguments = "--elevated-execute \"" + requestPath.Replace("\"", "\\\"") + "\"",
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            using var process = Process.Start(start);
+            if (process is null) return Response.Fail("Windows did not start the elevated EMPTY1 worker.");
+            int timeout = Math.Clamp(request.TimeoutMs ?? 60_000, 1000, 600_000);
+            if (!process.WaitForExit(timeout + 15_000))
+            {
+                try { process.Kill(true); } catch { }
+                return Response.Fail("The elevated operation exceeded its timeout.");
+            }
+            if (!File.Exists(responsePath))
+                return Response.Fail("The elevated worker exited without returning a result (exit code " + process.ExitCode + ").");
+            return JsonSerializer.Deserialize<Response>(File.ReadAllText(responsePath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? Response.Fail("The elevated worker returned an invalid response.");
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            return Response.Fail("The Windows elevation request was cancelled.");
+        }
+        catch (Exception ex)
+        {
+            return Response.Fail("Could not start the elevated operation: " + ex.Message);
+        }
+        finally
+        {
+            try { if (File.Exists(requestPath)) File.Delete(requestPath); } catch { }
+            try { if (File.Exists(responsePath)) File.Delete(responsePath); } catch { }
+        }
+    }
+
+    public static int Run(string requestPath)
+    {
+        try
+        {
+            var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (request is null) return 2;
+            request.RunAsAdmin = false;
+            var response = DevelopmentTools.ExecuteCore(request);
+            string responsePath = Path.ChangeExtension(requestPath, ".response.json");
+            File.WriteAllText(responsePath, JsonSerializer.Serialize(response), new UTF8Encoding(false));
+            return response.Ok ? 0 : 1;
+        }
+        catch { return 3; }
+    }
+}
+
+internal static class ProcessSupervisor
+{
+    private static string JobsRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EMPTY1", "Jobs");
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    public static Response Start(Request request)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        string directory = Path.Combine(JobsRoot, id);
+        Directory.CreateDirectory(directory);
+        string requestPath = Path.Combine(directory, "request.json");
+        File.WriteAllText(requestPath, JsonSerializer.Serialize(request), new UTF8Encoding(false));
+
+        try
+        {
+            string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate EMPTY1.Reader.exe.");
+            var start = new ProcessStartInfo
+            {
+                FileName = executable,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            start.ArgumentList.Add("--process-supervisor");
+            start.ArgumentList.Add(requestPath);
+            using var worker = Process.Start(start);
+            if (worker is null) return Response.Fail("Windows did not start the background process supervisor.");
+            return new Response
+            {
+                Ok = true,
+                JobId = id,
+                ProcessState = "starting",
+                Content = "Background process started. Use status, output, and stop with this jobId."
+            };
+        }
+        catch (Exception ex)
+        {
+            return Response.Fail("Could not start the background process: " + ex.Message);
+        }
+    }
+
+    public static int Run(string requestPath)
+    {
+        string directory = Path.GetDirectoryName(requestPath) ?? "";
+        string statePath = Path.Combine(directory, "state.json");
+        DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
+        try
+        {
+            var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions)
+                ?? throw new InvalidDataException("Invalid background process request.");
+            string executable = request.FileName ?? request.Path ?? throw new InvalidDataException("Missing executable.");
+            string workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
+                ? Environment.CurrentDirectory
+                : Path.GetFullPath(request.WorkingDirectory);
+            var start = DevelopmentTools.CreateStartInfo(executable, request.Arguments, workingDirectory);
+            using var process = new Process { StartInfo = start };
+            if (!process.Start()) throw new InvalidOperationException("Windows did not start the process.");
+
+            DateTimeOffset processStartedUtc = process.StartTime.ToUniversalTime();
+            WriteState(statePath, new JobState
+            {
+                JobId = Path.GetFileName(directory),
+                Status = "running",
+                ProcessId = process.Id,
+                StartedUtc = processStartedUtc
+            });
+
+            if (File.Exists(Path.Combine(directory, "stop.requested")))
+            {
+                try { process.Kill(true); } catch { }
+            }
+
+            using var stdout = new FileStream(Path.Combine(directory, "stdout.log"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+            using var stderr = new FileStream(Path.Combine(directory, "stderr.log"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+            Task outTask = process.StandardOutput.BaseStream.CopyToAsync(stdout);
+            Task errTask = process.StandardError.BaseStream.CopyToAsync(stderr);
+            int timeout = Math.Clamp(request.TimeoutMs ?? 0, 0, 600_000);
+            bool timedOut = timeout > 0 && !process.WaitForExit(timeout);
+            if (timedOut)
+            {
+                try { process.Kill(true); } catch { }
+            }
+            process.WaitForExit();
+            Task.WhenAll(outTask, errTask).GetAwaiter().GetResult();
+
+            bool stopped = File.Exists(Path.Combine(directory, "stop.requested"));
+            WriteState(statePath, new JobState
+            {
+                JobId = Path.GetFileName(directory),
+                Status = stopped ? "stopped" : timedOut ? "timedOut" : "completed",
+                ProcessId = process.Id,
+                ExitCode = process.ExitCode,
+                StartedUtc = processStartedUtc,
+                FinishedUtc = DateTimeOffset.UtcNow
+            });
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            WriteState(statePath, new JobState { JobId = Path.GetFileName(directory), Status = "failed", Error = ex.Message, FinishedUtc = DateTimeOffset.UtcNow });
+            return 1;
+        }
+    }
+
+    internal static string? GetWorkingDirectory(string? jobId)
+    {
+        try
+        {
+            string requestPath = Path.Combine(GetJobDirectory(jobId), "request.json");
+            if (!File.Exists(requestPath)) return null;
+            var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions);
+            return string.IsNullOrWhiteSpace(request?.WorkingDirectory) ? null : Path.GetFullPath(request.WorkingDirectory);
+        }
+        catch { return null; }
+    }
+
+    public static Response Status(Request request)
+    {
+        string directory = GetJobDirectory(request.JobId);
+        string path = Path.Combine(directory, "state.json");
+        if (!File.Exists(path))
+            return new Response { Ok = true, JobId = request.JobId, ProcessState = "starting", Content = "The background process has not published its first status yet." };
+        var state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(path), JsonOptions);
+        if (state is null) return Response.Fail("The process status file is invalid.");
+        return new Response
+        {
+            Ok = true, JobId = state.JobId, ProcessId = state.ProcessId, ProcessState = state.Status,
+            ExitCode = state.ExitCode, Content = state.Error,
+            StartedUtc = state.StartedUtc?.ToString("O"), FinishedUtc = state.FinishedUtc?.ToString("O")
+        };
+    }
+
+    public static Response Output(Request request)
+    {
+        string directory = GetJobDirectory(request.JobId);
+        string stdout = ReadLog(Path.Combine(directory, "stdout.log"));
+        string stderr = ReadLog(Path.Combine(directory, "stderr.log"));
+        return new Response { Ok = true, JobId = request.JobId, Stdout = stdout, Stderr = stderr, Truncated = stdout.Length >= MaxLogChars || stderr.Length >= MaxLogChars };
+    }
+
+    public static Response Stop(Request request)
+    {
+        string directory = GetJobDirectory(request.JobId);
+        File.WriteAllText(Path.Combine(directory, "stop.requested"), DateTimeOffset.UtcNow.ToString("O"));
+        string statePath = Path.Combine(directory, "state.json");
+        if (File.Exists(statePath))
+        {
+            var state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
+            if (state?.ProcessId is int pid && state.StartedUtc is DateTimeOffset expectedStart)
+            {
+                try
+                {
+                    using var process = Process.GetProcessById(pid);
+                    double ageDifference = Math.Abs((process.StartTime.ToUniversalTime() - expectedStart.UtcDateTime).TotalSeconds);
+                    if (!process.HasExited && ageDifference < 10)
+                        process.Kill(true);
+                }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
+        }
+        return new Response { Ok = true, JobId = request.JobId, ProcessState = "stopRequested", Content = "A stop request was sent." };
+    }
+
+    private const int MaxLogChars = 200_000;
+
+    private static string ReadLog(string path)
+    {
+        if (!File.Exists(path)) return "";
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        string value = reader.ReadToEnd();
+        return value.Length > MaxLogChars ? value[^MaxLogChars..] : value;
+    }
+
+    private static string GetJobDirectory(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || id.Length != 32 || !id.All(Uri.IsHexDigit))
+            throw new ArgumentException("Provide the 32-character jobId returned by start.");
+        string path = Path.GetFullPath(Path.Combine(JobsRoot, id));
+        if (!Directory.Exists(path)) throw new DirectoryNotFoundException("Background job not found: " + id);
+        return path;
+    }
+
+    private static void WriteState(string path, JobState state)
+    {
+        string temp = path + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(state), new UTF8Encoding(false));
+        File.Move(temp, path, true);
+    }
+
+    private sealed class JobState
+    {
+        public string? JobId { get; set; }
+        public string? Status { get; set; }
+        public int? ProcessId { get; set; }
+        public int? ExitCode { get; set; }
+        public string? Error { get; set; }
+        public DateTimeOffset? StartedUtc { get; set; }
+        public DateTimeOffset? FinishedUtc { get; set; }
+    }
+}
+
+internal static class DevelopmentToolsSelfTest
+{
+    public static int Run()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "EMPTY1-DevTools-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string source = Path.Combine(root, "sample.txt");
+            var write = DevelopmentTools.Execute(new Request { Action = "write", Path = source, Content = "alpha\nbeta\nalpha" });
+            if (!write.Ok) return 21;
+            var read = DevelopmentTools.Execute(new Request { Action = "read", Path = source });
+            if (!read.Ok || read.Content != "alpha\nbeta\nalpha") return 22;
+            var replace = DevelopmentTools.Execute(new Request { Action = "replace", Path = source, FindText = "alpha", ReplaceText = "gamma", ReplaceAll = true });
+            if (!replace.Ok || !File.ReadAllText(source).Equals("gamma\nbeta\ngamma", StringComparison.Ordinal)) return 23;
+            var list = DevelopmentTools.Execute(new Request { Action = "list", Path = root });
+            if (!list.Ok || list.Items is null || !list.Items.Any(item => item.Contains("sample.txt", StringComparison.Ordinal))) return 24;
+            var search = DevelopmentTools.Execute(new Request { Action = "search", Path = root, Query = "beta" });
+            if (!search.Ok || search.Matches is null || search.Matches.Length != 1) return 25;
+            var background = DevelopmentTools.Execute(new Request
+            {
+                Action = "start",
+                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                Arguments = new[] { "/d", "/c", "echo EMPTY1_BACKGROUND_TEST_OK" },
+                WorkingDirectory = root,
+                TimeoutMs = 15_000
+            });
+            if (!background.Ok || string.IsNullOrWhiteSpace(background.JobId)) return 34;
+            Response? backgroundStatus = null;
+            for (int attempt = 0; attempt < 50; attempt++)
+            {
+                backgroundStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = background.JobId });
+                if (backgroundStatus.ProcessState is "completed" or "failed" or "timedOut" or "stopped") break;
+                Thread.Sleep(100);
+            }
+            if (backgroundStatus?.ProcessState != "completed") return 35;
+            var backgroundOutput = ProcessSupervisor.Output(new Request { Action = "output", JobId = background.JobId });
+            if (!(backgroundOutput.Stdout ?? "").Contains("EMPTY1_BACKGROUND_TEST_OK", StringComparison.Ordinal)) return 36;
+
+            var stoppable = DevelopmentTools.Execute(new Request
+            {
+                Action = "start",
+                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                Arguments = new[] { "/d", "/c", "ping -n 30 127.0.0.1 > nul" },
+                WorkingDirectory = root,
+                TimeoutMs = 60_000
+            });
+            if (!stoppable.Ok || string.IsNullOrWhiteSpace(stoppable.JobId)) return 37;
+            Response? runningStatus = null;
+            for (int attempt = 0; attempt < 50; attempt++)
+            {
+                runningStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = stoppable.JobId });
+                if (runningStatus.ProcessState == "running") break;
+                Thread.Sleep(100);
+            }
+            if (runningStatus?.ProcessState != "running") return 38;
+            if (!ProcessSupervisor.Stop(new Request { Action = "stop", JobId = stoppable.JobId }).Ok) return 39;
+            Response? stoppedStatus = null;
+            for (int attempt = 0; attempt < 50; attempt++)
+            {
+                stoppedStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = stoppable.JobId });
+                if (stoppedStatus.ProcessState == "stopped") break;
+                Thread.Sleep(100);
+            }
+            if (stoppedStatus?.ProcessState != "stopped") return 40;
+
+            string copy = Path.Combine(root, "copy.txt");
+            if (!DevelopmentTools.Execute(new Request { Action = "copy", Path = source, DestinationPath = copy }).Ok || !File.Exists(copy)) return 26;
+            string moved = Path.Combine(root, "moved.txt");
+            if (!DevelopmentTools.Execute(new Request { Action = "move", Path = copy, DestinationPath = moved }).Ok || File.Exists(copy) || !File.Exists(moved)) return 27;
+            string directory = Path.Combine(root, "created");
+            if (!DevelopmentTools.Execute(new Request { Action = "mkdir", Path = directory }).Ok || !Directory.Exists(directory)) return 28;
+
+            string shell = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
+            var run = DevelopmentTools.Execute(new Request
+            {
+                Action = "run",
+                FileName = shell,
+                Arguments = new[] { "/d", "/c", "echo EMPTY1_RUN_TEST_OK" },
+                WorkingDirectory = root,
+                TimeoutMs = 15_000
+            });
+            if (!run.Ok || run.ExitCode != 0 || !(run.Stdout ?? "").Contains("EMPTY1_RUN_TEST_OK", StringComparison.Ordinal)) return 29;
+
+            if (!DevelopmentTools.Execute(new Request { Action = "delete", Path = source }).Ok || File.Exists(source)) return 30;
+            if (!WorkspacePolicy.IsWithin(Path.Combine(root, "child", "file.txt"), root)) return 31;
+            if (WorkspacePolicy.IsWithin(root + "-outside", root)) return 32;
+            return 0;
+        }
+        catch { return 33; }
+        finally { try { Directory.Delete(root, true); } catch { } }
+    }
+}
+

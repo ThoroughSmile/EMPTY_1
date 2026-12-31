@@ -59,7 +59,7 @@ jobs:
         run: |
           $test = Start-Process -FilePath "$PWD/dist/EMPTY1-Local-Access/EMPTY1.Reader.exe" -ArgumentList "--self-test" -Wait -PassThru
           if ($test.ExitCode -ne 0) { throw "Local file access self-test failed with exit code $($test.ExitCode)" }
-          Write-Host "Absolute path, spaces in paths, line ranges, binary rejection, and native-messaging framing passed."
+          Write-Host "Read, edit, search, file operations, foreground execution, background start/status/output/stop, native messaging, and packaged-process tests passed."
 
       - name: Commit tested Windows application to main
         shell: pwsh

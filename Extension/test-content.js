@@ -6,29 +6,32 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(__dirname + "/content.js", "utf8");
 const sent = [];
-const logs = [];
 const intervals = [];
-const body = {
-  innerText: "Existing conversation text\n[[EMPTY1_READ D:\\old\\file.txt]]",
-  appendChild() {},
-};
+const listeners = {};
+const users = [];
+const assistants = [];
+const body = { appendChild() {} };
+
 const document = {
   body,
   documentElement: {},
   getElementById() { return null; },
-  createElement() {
-    return { style: {}, remove() {}, textContent: "", id: "" };
-  },
+  createElement() { return { style: {}, remove() {}, textContent: "", id: "" }; },
   querySelector() { return null; },
-  querySelectorAll() { return []; },
+  querySelectorAll(selector) {
+    if (selector.includes("data-message-author-role") && selector.includes("assistant")) return assistants;
+    if (selector.includes("data-message-author-role") && selector.includes("user")) return users;
+    if (selector.includes("button")) return [];
+    return [];
+  },
+  addEventListener(type, callback) { listeners[type] = callback; },
+  execCommand() {},
 };
 class FakeMutationObserver {
   constructor(callback) { this.callback = callback; }
   observe() {}
 }
-const window = {
-  setInterval(callback) { intervals.push(callback); return intervals.length; },
-};
+const window = { setInterval(callback) { intervals.push(callback); return intervals.length; } };
 const chrome = {
   runtime: {
     lastError: null,
@@ -36,42 +39,49 @@ const chrome = {
   },
 };
 const context = {
-  window,
-  document,
+  window, document, chrome,
   location: { href: "https://chatgpt.com/c/test" },
-  chrome,
   MutationObserver: FakeMutationObserver,
-  console: {
-    info(...args) { logs.push(["info", ...args]); },
-    error(...args) { logs.push(["error", ...args]); },
-  },
+  console: { info() {}, error() {} },
   setTimeout() { return 1; },
+  HTMLTextAreaElement: class {},
 };
 vm.runInNewContext(source, context, { filename: "content.js" });
-assert.equal(intervals.length, 1, "Conversation scanner should be scheduled");
+assert.equal(intervals.length, 1, "Assistant message scanner should be scheduled");
 
-// Existing commands must not replay when the extension is loaded.
+const oldUser = { innerText: "previous request" };
+const oldAssistant = { innerText: '[[EMPTY1_READ D:\\old\\file.txt]]' };
+users.push(oldUser);
+assistants.push(oldAssistant);
 intervals[0]();
-assert.equal(sent.length, 0, "Old conversation commands must be ignored");
+assert.equal(sent.length, 0, "Old conversation markers must never run after load");
 
-// A new marker must be detected even without assistant-message attributes.
-body.innerText += "\n[[EMPTY1_READ D:\\AI\\model_playground\\bot.py.txt]]";
+listeners.submit({ target: { querySelector() { return {}; } } });
+const newUser = { innerText: "Please read the source file now." };
+users.push(newUser);
+const newAssistant = {
+  innerText: '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]'
+};
+assistants.push(newAssistant);
 intervals[0]();
-assert.equal(sent.length, 1, "A newly appearing body-level marker must be detected");
-assert.equal(sent[0].path, "D:\\AI\\model_playground\\bot.py.txt");
-assert.equal(sent[0].type, "EMPTY1_READ_FILE");
+assert.equal(sent.length, 1, "A tool marker in the new assistant response should run");
+assert.equal(sent[0].type, "EMPTY1_TOOL");
+assert.equal(sent[0].command.action, "read");
+assert.equal(sent[0].command.path, "D:\\AI\\model_playground\\bot.py.txt");
 
-// Repeating the same path later in the conversation must still work.
-body.innerText += "\n[[EMPTY1_READ D:\\AI\\model_playground\\bot.py.txt]]";
 intervals[0]();
-assert.equal(sent.length, 2, "Repeated requests for the same path must be detected");
+assert.equal(sent.length, 1, "The same response marker must not execute twice");
 
-// Line ranges must remain supported.
-body.innerText += "\n[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]";
+listeners.submit({ target: { querySelector() { return {}; } } });
+const nextUser = { innerText: "Read the log range." };
+users.push(nextUser);
+const nextAssistant = { innerText: '[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]' };
+assistants.push(nextAssistant);
 intervals[0]();
-assert.equal(sent.length, 3);
-assert.equal(sent[2].path, "D:\\AI\\logs\\latest.log");
-assert.equal(sent[2].startLine, 20);
-assert.equal(sent[2].endLine, 40);
+assert.equal(sent.length, 2, "Legacy read requests remain supported in a new assistant response");
+assert.equal(sent[1].command.action, "read");
+assert.equal(sent[1].command.path, "D:\\AI\\logs\\latest.log");
+assert.equal(sent[1].command.startLine, 20);
+assert.equal(sent[1].command.endLine, 40);
 
-console.log("EMPTY1 conversation marker detection tests passed.");
+console.log("EMPTY1 current-turn tool request tests passed.");

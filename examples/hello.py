@@ -1,5 +1,5 @@
 def get_message() -> str:
-    return "EMPTY_1 hosted execution is ready."
+    return "EMPTY_1 hosted execution is working."
 
 
 def main() -> int:

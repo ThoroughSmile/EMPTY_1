@@ -3,7 +3,7 @@
   window.__empty1LocalReaderLoaded = true;
 
   const seen = new WeakSet();
-  const commandPattern = /\[\[EMPTY1_READ\s+([^\]\r\n]+?)(?:\s+::\s+(\d+)-(\d+))?\s*\]\]/;
+  const markerPattern = /\[\[EMPTY1_READ\s+([^\]\r\n]+?)\s*\]\]/;
 
   function toast(message) {
     const old = document.getElementById("empty1-reader-toast");
@@ -21,35 +21,29 @@
     setTimeout(() => el.remove(), 6000);
   }
 
-  function assistantMessages(root) {
-    const found = [];
-    if (root.nodeType === Node.ELEMENT_NODE && root.matches?.('[data-message-author-role="assistant"]')) found.push(root);
-    if (root.querySelectorAll) found.push(...root.querySelectorAll('[data-message-author-role="assistant"]'));
-    return found;
-  }
-
-  function assistantText(message) {
-    const content = message.querySelector(
-      '[data-testid="message-content"], [data-message-content], .markdown'
-    ) || message;
-    return (content.innerText || content.textContent || "")
-      .replace(/\u00a0/g, " ")
-      .trim();
-  }
-
   function inspect(message) {
     if (seen.has(message)) return;
-    const text = assistantText(message);
-    const match = text.match(commandPattern);
+    const text = (message.innerText || message.textContent || "")
+      .replace(/\u00a0/g, " ")
+      .trim();
+    const match = text.match(markerPattern);
     if (!match) return;
-    seen.add(message);
 
-    let path = match[1].trim();
+    seen.add(message);
+    let command = match[1].trim();
+    let path = command;
+    let startLine = null;
+    let endLine = null;
+    const range = command.match(/^(.*?)\s+::\s+(\d+)-(\d+)$/);
+    if (range) {
+      path = range[1].trim();
+      startLine = Number(range[2]);
+      endLine = Number(range[3]);
+    }
     if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1);
-    const startLine = match[2] ? Number(match[2]) : null;
-    const endLine = match[3] ? Number(match[3]) : null;
+
     console.info("[EMPTY1] Detected a local file read request:", path);
-    toast("EMPTY1 is reading the requested file from this PC…");
+    toast("EMPTY1 detected the file request. Contacting the Windows reader…");
 
     chrome.runtime.sendMessage({ type: "EMPTY1_READ_FILE", path, startLine, endLine }, response => {
       const lastError = chrome.runtime.lastError;
@@ -63,6 +57,7 @@
         toast("EMPTY1 received no response from the Windows reader.");
         return;
       }
+
       let payload;
       if (response.ok) {
         payload = [
@@ -81,6 +76,10 @@
       }
       submitResult(payload);
     });
+  }
+
+  function scanAssistantMessages() {
+    document.querySelectorAll('[data-message-author-role="assistant"]').forEach(inspect);
   }
 
   function submitResult(text) {
@@ -122,19 +121,21 @@
     attempt();
   }
 
-  // Existing messages are ignored; only new assistant output can request a read.
+  // Do not replay commands already present when the extension loads.
   document.querySelectorAll('[data-message-author-role="assistant"]').forEach(el => seen.add(el));
-  const observer = new MutationObserver(records => {
-    for (const record of records) {
-      for (const node of record.addedNodes) {
-        if (node.nodeType === Node.ELEMENT_NODE) assistantMessages(node).forEach(inspect);
-      }
-      const target = record.target?.nodeType === Node.ELEMENT_NODE ? record.target : record.target?.parentElement;
-      const message = target?.closest?.('[data-message-author-role="assistant"]');
-      if (message) inspect(message);
-    }
+
+  const observer = new MutationObserver(scanAssistantMessages);
+  observer.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["data-message-author-role"]
   });
-  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+  // Periodic full scan is a fallback for framework updates that do not produce
+  // mutations inside the assistant message element itself.
+  window.setInterval(scanAssistantMessages, 500);
 
   console.info("[EMPTY1] Content script loaded on ChatGPT:", location.href);
   toast("EMPTY1 is connected to this ChatGPT tab.");

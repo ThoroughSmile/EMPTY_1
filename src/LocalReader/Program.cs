@@ -25,8 +25,8 @@ internal static class Program
 
 internal sealed class SetupForm : Form
 {
-    private static readonly string Home = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EMPTY1", "LocalAccess");
+    // Keep EMPTY1 installed on the user's D: drive, not under the Windows profile on C:.
+    private static readonly string Home = Path.Combine(@"D:\AI", "EMPTY1", "LocalAccess");
     private readonly Label status = new() { Location = new(25, 218), Width = 610, Height = 42 };
     private string ExtensionPath => Path.Combine(Home, "Extension");
 
@@ -64,6 +64,8 @@ internal sealed class SetupForm : Form
             var sourceExtension = Path.Combine(AppContext.BaseDirectory, "Extension");
             if (string.IsNullOrWhiteSpace(sourceExe) || !File.Exists(sourceExe) || !Directory.Exists(sourceExtension))
                 throw new InvalidOperationException("Extract the complete ZIP and run EMPTY1.Reader.exe from its folder.");
+            if (!Directory.Exists(@"D:\"))
+                throw new InvalidOperationException("Drive D: is not available. EMPTY1 is configured to install under D:\\AI\\EMPTY1\\LocalAccess and will not silently install on C:.");
             Directory.CreateDirectory(Home);
             var installedExe = Path.Combine(Home, "EMPTY1.Reader.exe");
             if (!string.Equals(Path.GetFullPath(sourceExe), Path.GetFullPath(installedExe), StringComparison.OrdinalIgnoreCase))
@@ -85,8 +87,8 @@ internal sealed class SetupForm : Form
             File.WriteAllText(firefoxManifestPath, JsonSerializer.Serialize(firefoxManifest, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
             Register(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", firefoxManifestPath);
 
-            status.Text = "Installed. Load the included Extension folder in Firefox.";
-            MessageBox.Show(this, "Installed for your Windows account.\n\nIn Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on. Select this file:\n\n" + Path.Combine(ExtensionPath, "manifest.json") + "\n\nFirefox temporary add-ons must be reloaded after Firefox restarts.",
+            status.Text = "Installed on D: at " + Home + ". Load the included Extension folder in Firefox.";
+            MessageBox.Show(this, "Installed on D: at:\n\n" + Home + "\n\nIn Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on. Select this file:\n\n" + Path.Combine(ExtensionPath, "manifest.json") + "\n\nFirefox temporary add-ons must be reloaded after Firefox restarts.",
                 "EMPTY1 installed", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex) { MessageBox.Show(this, ex.Message, "EMPTY1 setup error", MessageBoxButtons.OK, MessageBoxIcon.Error); }

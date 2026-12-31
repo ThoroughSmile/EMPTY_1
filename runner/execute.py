@@ -82,7 +82,7 @@ def execute_one(root: Path, command: dict[str, Any]) -> dict[str, Any]:
         raise TaskError(f"Working directory is not a directory: {command['cwd']}")
     started = time.monotonic()
     result: dict[str, Any] = {
-        "name": command["name"], "argv": command["argv"], "cwd": str(cwd.relative_to(root)),
+        "name": command["name"], "argv": command["argv"], "cwd": command["cwd"],
         "timeout_seconds": command["timeout_seconds"], "exit_code": None, "timed_out": False,
         "duration_seconds": None, "stdout": "", "stderr": "",
     }
@@ -141,7 +141,7 @@ def write_results(output_dir: Path, results: dict[str, Any]) -> None:
 def main() -> int:
     root = Path.cwd().resolve()
     task_path = os.environ.get("EMPTY1_TASK_FILE", ".empty1/task.json")
-    output_path = os.environ.get("EMPTY1_RESULTS_DIR", ".empty1-results")
+    output_path = os.environ.get("EMPTY1_RESULTS_DIR", "empty1-results")
     output_dir = None
     try:
         output_dir = resolve_inside(root, output_path)

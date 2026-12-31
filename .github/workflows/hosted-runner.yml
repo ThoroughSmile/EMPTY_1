@@ -50,7 +50,7 @@ jobs:
       - name: Execute task manifest
         env:
           EMPTY1_TASK_FILE: ${{ inputs.task_file }}
-          EMPTY1_RESULTS_DIR: .empty1-results
+          EMPTY1_RESULTS_DIR: empty1-results
         run: python .empty1-tools/runner/execute.py
 
       - name: Upload execution results
@@ -58,6 +58,6 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: empty1-results-${{ matrix.os }}
-          path: .empty1-results/
+          path: empty1-results/
           if-no-files-found: warn
           retention-days: 14

@@ -25,28 +25,30 @@ internal static class Program
 
 internal sealed class SetupForm : Form
 {
-    // Keep EMPTY1 installed on the user's D: drive, not under the Windows profile on C:.
-    private static readonly string Home = Path.Combine(@"D:\AI", "EMPTY1", "LocalAccess");
-    private readonly Label status = new() { Location = new(25, 218), Width = 610, Height = 42 };
+    private const string SettingsKey = @"Software\EMPTY1\LocalAccess";
+    private string Home { get; set; } = LoadStoredHome();
     private string ExtensionPath => Path.Combine(Home, "Extension");
+    private readonly Label status = new() { Location = new(25, 224), Width = 640, Height = 42 };
 
     public SetupForm()
     {
         Text = "EMPTY1 Local File Access";
-        Width = 680; Height = 305; MinimumSize = new(620, 265);
+        Width = 700; Height = 325; MinimumSize = new(660, 285);
         StartPosition = FormStartPosition.CenterScreen;
         Controls.Add(new Label { Text = "Let ChatGPT read files on this PC", AutoSize = true,
             Font = new("Segoe UI", 15, System.Drawing.FontStyle.Bold), Location = new(24, 20) });
-        Controls.Add(new Label { Text = "ChatGPT can request a file by its full path on any drive or folder your Windows account can access. Read-only: no edits, deletes, or command execution.",
-            AutoSize = false, Width = 615, Height = 52, Location = new(26, 64) });
+        Controls.Add(new Label { Text = "Install / Update opens a Windows folder picker. Choose where EMPTY1 should be placed; no drive or folder is preselected for a first install.",
+            AutoSize = false, Width = 645, Height = 48, Location = new(26, 64) });
         AddButton("Install / Update", 26, 132, 145, Install);
         AddButton("Open Firefox add-on setup", 184, 132, 190, () => Open("about:debugging#/runtime/this-firefox"));
-        AddButton("Open Chrome extensions", 386, 132, 180, () => Open("chrome://extensions"));
-        AddButton("Open Edge extensions", 26, 178, 180, () => Open("edge://extensions"));
-        AddButton("Copy extension folder", 216, 178, 190, CopyPath);
+        AddButton("Open add-on folder", 386, 132, 180, OpenExtensionFolder);
+        AddButton("Open Chrome extensions", 26, 178, 180, () => Open("chrome://extensions"));
+        AddButton("Open Edge extensions", 216, 178, 180, () => Open("edge://extensions"));
         AddButton("Uninstall", 416, 178, 105, Uninstall);
         Controls.Add(status);
-        status.Text = "Install once, then load the included browser extension. No folder selection is required.";
+        status.Text = string.IsNullOrWhiteSpace(Home)
+            ? "Choose an install location when you click Install / Update."
+            : "Saved install location: " + Home;
     }
 
     private void AddButton(string label, int x, int y, int width, Action action)
@@ -64,70 +66,199 @@ internal sealed class SetupForm : Form
             var sourceExtension = Path.Combine(AppContext.BaseDirectory, "Extension");
             if (string.IsNullOrWhiteSpace(sourceExe) || !File.Exists(sourceExe) || !Directory.Exists(sourceExtension))
                 throw new InvalidOperationException("Extract the complete ZIP and run EMPTY1.Reader.exe from its folder.");
-            if (!Directory.Exists(@"D:\"))
-                throw new InvalidOperationException("Drive D: is not available. EMPTY1 is configured to install under D:\\AI\\EMPTY1\\LocalAccess and will not silently install on C:.");
-            Directory.CreateDirectory(Home);
-            var installedExe = Path.Combine(Home, "EMPTY1.Reader.exe");
-            if (!string.Equals(Path.GetFullPath(sourceExe), Path.GetFullPath(installedExe), StringComparison.OrdinalIgnoreCase))
-                File.Copy(sourceExe, installedExe, true);
-            CopyDirectory(sourceExtension, ExtensionPath);
 
-            var chromiumManifest = new { name = "com.empty1.localreader", description = "EMPTY1 read-only local file access",
-                path = installedExe, type = "stdio",
-                allowed_origins = new[] { "chrome-extension://hhoeffbcgaeichemalnloimkgonbjndl/" } };
-            var chromiumManifestPath = Path.Combine(Home, "native-host-chromium.json");
-            File.WriteAllText(chromiumManifestPath, JsonSerializer.Serialize(chromiumManifest, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            using var picker = new FolderBrowserDialog
+            {
+                Description = "Choose the folder where EMPTY1 should be installed. EMPTY1-LocalAccess will be created inside the folder you select.",
+                UseDescriptionForTitle = true,
+                ShowNewFolderButton = true
+            };
+
+            var previousHome = LoadStoredHome();
+            var previousParent = string.IsNullOrWhiteSpace(previousHome) ? null : Directory.GetParent(previousHome)?.FullName;
+            if (!string.IsNullOrWhiteSpace(previousParent) && Directory.Exists(previousParent))
+                picker.SelectedPath = previousParent;
+
+            if (picker.ShowDialog(this) != DialogResult.OK)
+                return;
+
+            var newHome = Path.Combine(picker.SelectedPath, "EMPTY1-LocalAccess");
+            bool sameAsPrevious = PathsEqual(newHome, previousHome);
+            if (Directory.Exists(newHome) && !sameAsPrevious && Directory.EnumerateFileSystemEntries(newHome).Any())
+                throw new InvalidOperationException("The EMPTY1-LocalAccess folder already exists and is not the installation location saved by this program. Choose another parent folder so existing files are not overwritten.");
+
+            Directory.CreateDirectory(newHome);
+            var installedExe = Path.Combine(newHome, "EMPTY1.Reader.exe");
+            var newExtensionPath = Path.Combine(newHome, "Extension");
+            if (!PathsEqual(sourceExe, installedExe))
+                File.Copy(sourceExe, installedExe, true);
+            if (!PathsEqual(sourceExtension, newExtensionPath))
+                CopyDirectory(sourceExtension, newExtensionPath);
+
+            var chromiumManifest = new
+            {
+                name = "com.empty1.localreader",
+                description = "EMPTY1 read-only local file access",
+                path = installedExe,
+                type = "stdio",
+                allowed_origins = new[] { "chrome-extension://hhoeffbcgaeichemalnloimkgonbjndl/" }
+            };
+            var chromiumManifestPath = Path.Combine(newHome, "native-host-chromium.json");
+            File.WriteAllText(chromiumManifestPath,
+                JsonSerializer.Serialize(chromiumManifest, new JsonSerializerOptions { WriteIndented = true }),
+                new UTF8Encoding(false));
             Register(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", chromiumManifestPath);
             Register(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", chromiumManifestPath);
 
-            var firefoxManifest = new { name = "com.empty1.localreader", description = "EMPTY1 read-only local file access",
-                path = installedExe, type = "stdio",
-                allowed_extensions = new[] { "empty1-local-access@mozilla.org" } };
-            var firefoxManifestPath = Path.Combine(Home, "native-host-firefox.json");
-            File.WriteAllText(firefoxManifestPath, JsonSerializer.Serialize(firefoxManifest, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            var firefoxManifest = new
+            {
+                name = "com.empty1.localreader",
+                description = "EMPTY1 read-only local file access",
+                path = installedExe,
+                type = "stdio",
+                allowed_extensions = new[] { "empty1-local-access@mozilla.org" }
+            };
+            var firefoxManifestPath = Path.Combine(newHome, "native-host-firefox.json");
+            File.WriteAllText(firefoxManifestPath,
+                JsonSerializer.Serialize(firefoxManifest, new JsonSerializerOptions { WriteIndented = true }),
+                new UTF8Encoding(false));
             Register(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", firefoxManifestPath);
 
-            status.Text = "Installed on D: at " + Home + ". Load the included Extension folder in Firefox.";
-            MessageBox.Show(this, "Installed on D: at:\n\n" + Home + "\n\nIn Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on. Select this file:\n\n" + Path.Combine(ExtensionPath, "manifest.json") + "\n\nFirefox temporary add-ons must be reloaded after Firefox restarts.",
+            SaveStoredHome(newHome);
+            if (!string.IsNullOrWhiteSpace(previousHome) && !PathsEqual(previousHome, newHome))
+                RemoveOwnedFiles(previousHome);
+
+            Home = newHome;
+            status.Text = "Installed at: " + Home;
+            OpenExtensionFolder();
+            MessageBox.Show(this,
+                "EMPTY1 is installed at:\n\n" + Home +
+                "\n\nFile Explorer has opened the Extension folder. In Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on and select manifest.json from that folder. Firefox temporary add-ons must be reloaded after Firefox restarts.",
                 "EMPTY1 installed", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "EMPTY1 setup error", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "EMPTY1 setup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static string LoadStoredHome()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(SettingsKey, false);
+            return key?.GetValue("InstallDirectory") as string ?? "";
+        }
+        catch { return ""; }
+    }
+
+    private static void SaveStoredHome(string path)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(SettingsKey, true)
+            ?? throw new InvalidOperationException("Could not save the selected install location.");
+        key.SetValue("InstallDirectory", path, RegistryValueKind.String);
+    }
+
+    private static bool PathsEqual(string? first, string? second)
+    {
+        if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second))
+            return false;
+        return string.Equals(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(first)),
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)),
+            StringComparison.OrdinalIgnoreCase);
     }
 
     private static void Register(string keyPath, string manifestPath)
     {
-        using var key = Registry.CurrentUser.CreateSubKey(keyPath, true) ?? throw new InvalidOperationException("Could not register browser bridge.");
+        using var key = Registry.CurrentUser.CreateSubKey(keyPath, true)
+            ?? throw new InvalidOperationException("Could not register browser bridge.");
         key.SetValue("", manifestPath, RegistryValueKind.String);
     }
 
-    private void CopyPath()
+    private void OpenExtensionFolder()
     {
-        if (!Directory.Exists(ExtensionPath)) { status.Text = "Install the reader first."; return; }
-        Clipboard.SetText(ExtensionPath); status.Text = "Extension folder path copied.";
+        if (string.IsNullOrWhiteSpace(Home) || !Directory.Exists(ExtensionPath))
+        {
+            status.Text = "Install EMPTY1 first.";
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", "\"" + ExtensionPath + "\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not open File Explorer: " + ex.Message, "EMPTY1", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void Uninstall()
     {
-        if (MessageBox.Show(this, "Remove EMPTY1 local access from this PC?", "Uninstall", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        if (string.IsNullOrWhiteSpace(Home) || !Directory.Exists(Home))
+        {
+            status.Text = "No saved EMPTY1 installation was found.";
+            return;
+        }
+        if (MessageBox.Show(this, "Remove EMPTY1 from this PC? Its saved install folder is:\n\n" + Home,
+            "Uninstall", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
         try
         {
             Registry.CurrentUser.DeleteSubKeyTree(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", false);
             Registry.CurrentUser.DeleteSubKeyTree(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", false);
             Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", false);
-            if (Directory.Exists(Home)) Directory.Delete(Home, true);
-            status.Text = "Removed. Also remove the EMPTY1 extension from your browser.";
+            Registry.CurrentUser.DeleteSubKeyTree(SettingsKey, false);
+            RemoveOwnedFiles(Home);
+            Home = "";
+            status.Text = "Removed EMPTY1. Other files in the selected folder were left untouched.";
         }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "EMPTY1 uninstall error", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "EMPTY1 uninstall error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static void RemoveOwnedFiles(string home)
+    {
+        if (!Directory.Exists(home))
+            return;
+        string[] files =
+        {
+            "EMPTY1.Reader.exe",
+            "native-host-chromium.json",
+            "native-host-firefox.json",
+            Path.Combine("Extension", "manifest.json"),
+            Path.Combine("Extension", "background.js"),
+            Path.Combine("Extension", "content.js")
+        };
+        foreach (var relative in files)
+        {
+            var file = Path.Combine(home, relative);
+            if (File.Exists(file))
+                File.Delete(file);
+        }
+        var extension = Path.Combine(home, "Extension");
+        if (Directory.Exists(extension) && !Directory.EnumerateFileSystemEntries(extension).Any())
+            Directory.Delete(extension);
+        if (!Directory.EnumerateFileSystemEntries(home).Any())
+            Directory.Delete(home);
     }
 
     private static void CopyDirectory(string source, string target)
     {
         Directory.CreateDirectory(target);
-        foreach (var file in Directory.GetFiles(source)) File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
-        foreach (var directory in Directory.GetDirectories(source)) CopyDirectory(directory, Path.Combine(target, Path.GetFileName(directory)));
+        foreach (var file in Directory.GetFiles(source))
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
+        foreach (var directory in Directory.GetDirectories(source))
+            CopyDirectory(directory, Path.Combine(target, Path.GetFileName(directory)));
     }
 
-    private static void Open(string url) { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { } }
+    private static void Open(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch { }
+    }
 }
 
 internal sealed class Request { public string? Action { get; set; } public string? Path { get; set; } public int? StartLine { get; set; } public int? EndLine { get; set; } }

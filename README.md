@@ -28,22 +28,22 @@ The contents are transmitted to ChatGPT as a chat message when requested. This i
 
 1. Download **Code → Download ZIP** from `main` and extract it.
 2. Open `dist/EMPTY1-Local-Access/` and run `EMPTY1.Reader.exe`.
-3. Click **Install / Update**. This installs the helper under `D:\AI\EMPTY1\LocalAccess` and registers its Firefox native-messaging host. No folder needs to be selected. The installer refuses to silently fall back to C: if D: is unavailable.
-4. In Firefox, open `about:debugging`, choose **This Firefox**, then **Load Temporary Add-on**.
-5. Select `manifest.json` from `%LOCALAPPDATA%\EMPTY1\LocalAccess\Extension\`.
+3. Click **Install / Update**. A Windows folder picker opens. Choose the parent folder where you want EMPTY1 installed; the program creates an `EMPTY1-LocalAccess` folder inside it. No drive or destination is preselected on a first install. The selected location is remembered for later updates.
+4. After installation, File Explorer opens the `Extension` folder. In Firefox, open `about:debugging`, choose **This Firefox**, then **Load Temporary Add-on**.
+5. In Firefox's file picker, select `manifest.json` from the Extension folder that File Explorer opened.
 6. Reload the ChatGPT tab.
 
 Firefox temporary add-ons remain installed only until Firefox restarts. For permanent installation, the add-on must be signed by Mozilla and installed as a signed XPI. The extension has a fixed Gecko ID so native messaging remains matched to the helper.
 
 ## Chrome and Edge
 
-The program also registers native messaging for Chrome and Edge. In either browser, open the extensions page, enable Developer mode, choose **Load unpacked**, and select `%LOCALAPPDATA%\EMPTY1\LocalAccess\Extension\`.
+The program also registers native messaging for Chrome and Edge. In either browser, open the extensions page, enable Developer mode, choose **Load unpacked**, and browse to the `Extension` folder inside the installation location you selected.
 
 The included program is self-contained and requires no separate Python or .NET installation. No terminal commands are required.
 
 ## Remove
 
-Run `EMPTY1.Reader.exe` from the installed program folder and click **Uninstall**, then remove EMPTY1 Local File Access from the browser's extensions page (or `about:debugging` in Firefox).
+Run `EMPTY1.Reader.exe` from the downloaded package or installed folder and click **Uninstall**, then remove EMPTY1 Local File Access from the browser's extensions page (or `about:debugging` in Firefox). Uninstall removes only EMPTY1's known files and leaves other files in the selected folder untouched.
 
 ## Security
 

@@ -1,64 +1,43 @@
-# EMPTY_1
+# EMPTY1 Local File Reader (first version)
 
-EMPTY_1 is a GitHub-backed development executor designed for ChatGPT Free in the browser.
+This branch adds a small Windows companion program and a Chrome/Edge extension. It is deliberately limited to reading one file at a time.
 
-ChatGPT remains the coordinator. ChatGPT uses the connected GitHub integration to inspect repositories, edit files, create commits, and read GitHub Actions results. GitHub-hosted Windows and Linux runners execute requested commands and return logs and downloadable result artifacts. No second AI model is required.
+## What it does
 
-## Why this design
+When this same ChatGPT conversation is open in Chrome or Edge on your Windows PC, ask ChatGPT to read a file and provide its full path. ChatGPT can respond with a single command line:
 
-- ChatGPT Free in the browser cannot connect to a custom local MCP server.
-- The GitHub integration is already available in this ChatGPT conversation.
-- GitHub Actions executes code on hosted Windows and Linux runners.
-- Standard hosted runners are free for public repositories.
-- No local server, network port, PowerShell session, or secondary model is required.
+    [[EMPTY1_READ D:\AI\logs\latest.log]]
 
-This is remote hosted execution, not access to files or programs on the user's PC. It cannot inspect local folders, use local GPU hardware, interact with local applications, or access local-only data.
+The extension notices that command, asks the Windows companion to read the file, and automatically sends the file text back into the conversation. You do not manually attach the file.
 
-## Capabilities
+Important: this is a browser bridge for ChatGPT Free, not a custom ChatGPT tool or direct MCP connection. The file text is sent to ChatGPT as a new chat message, so it leaves your PC when you request it and becomes part of the conversation.
 
-- Direct repository inspection and editing through GitHub.
-- Windows and Linux command execution in clean hosted runners.
-- Build and test execution from a JSON task manifest.
-- Captured output, exit codes, timeouts, and elapsed time.
-- Downloadable result artifacts and GitHub Actions logs.
-- An inspect, edit, execute, diagnose, correct, and verify loop coordinated by ChatGPT.
+## Deliberate limits
 
-## Use EMPTY_1 in another repository
+- Read-only. No file writes, deletes, process execution, PowerShell, or shell access.
+- You choose one permitted root folder during setup.
+- Only the exact file path requested is read. The tool cannot list folders or scan the disk.
+- Text and source-code formats only; no PDFs, images, archives, databases, or executables.
+- 150 KB maximum file size.
+- Symbolic links and directory junctions are not followed.
+- The extension acts only on new assistant messages containing an exact EMPTY1 read command.
+- Works in Chrome or Edge on Windows when the same conversation is open in that browser. It does not work from the ChatGPT Android app by itself.
 
-1. Add a task manifest at .empty1/task.json. Start with the example in this repository.
-2. Add this caller workflow under .github/workflows/empty1.yml:
+## Install
 
-       name: EMPTY_1 verification
-       on:
-         push:
-           branches: [main]
-       permissions:
-         contents: read
-       jobs:
-         execute:
-           uses: ThoroughSmile/EMPTY_1/.github/workflows/hosted-runner.yml@free-plan-browser
-           with:
-             task_file: .empty1/task.json
-             python_version: "3.12"
+1. Download and extract the EMPTY1-Local-Reader.zip package.
+2. Run EMPTY1.Reader.exe.
+3. Choose the one folder EMPTY1 may read, then click Install / Update. This installs for your Windows user only and does not require administrator access.
+4. In Chrome or Edge, open the extensions page, turn on Developer mode, select Load unpacked, and choose the extension folder shown by the setup program:
+   %LOCALAPPDATA%\EMPTY1\FileReader\Extension
+5. Keep the extension enabled and open this ChatGPT conversation in that browser.
 
-3. Commit the workflow and task manifest. The push triggers Windows and Linux execution.
-4. ChatGPT retrieves the run status, logs, and artifacts through GitHub.
+The companion is self-contained and does not require Python or a separately installed .NET runtime.
 
-The caller repository must allow GitHub Actions. Public repositories can use standard hosted runners without consuming paid minutes.
+## Remove
 
-## Task manifest
+Run EMPTY1.Reader.exe again and select Uninstall bridge, then remove the unpacked extension from the browser extensions page.
 
-A version-1 task manifest contains 1–20 commands. Each command has a name, an argv argument array, a working directory relative to the checked-out repository, and a timeout.
+## Security
 
-Commands use argument-array execution (shell=False); shell syntax is not interpreted unless a shell is explicitly invoked as the executable. Working directories must remain inside the checked-out repository. Commands execute on ephemeral GitHub-hosted machines, not the user's computer.
-
-Do not add passwords, API keys, or other secrets to task manifests or repository files. The reusable workflow has read-only repository permissions and does not pass a repository write token to task commands. Review commands that install software, access the network, delete files, or have external effects.
-
-## Source layout
-
-- runner/execute.py: manifest validation and command execution.
-- .github/workflows/hosted-runner.yml: reusable GitHub Actions workflow.
-- .github/workflows/verify.yml: self-test caller workflow.
-- .empty1/task.json: self-test task manifest.
-- tests/: runner tests.
-- examples/: sample application.
+The native host accepts only one operation: read a single text file inside the folder selected by the user. It does not expose a listening network port. Chrome/Edge can start it only through the registered extension ID. Requests outside the selected folder, unsupported file types, oversized files, and reparse points are rejected.

@@ -1,0 +1,51 @@
+name: Package EMPTY1 Local Reader
+
+on:
+  push:
+    branches: [local-file-reader]
+    paths:
+      - "src/LocalReader/**"
+      - "Extension/**"
+      - "README.md"
+      - ".github/workflows/package-local-reader.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Publish self-contained Windows application
+        shell: pwsh
+        run: |
+          dotnet publish src/LocalReader/LocalReader.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o package
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
+          New-Item -ItemType Directory -Force package/Extension | Out-Null
+          Copy-Item Extension/* package/Extension/ -Recurse -Force
+          Copy-Item README.md package/README.txt
+          Compress-Archive -Path package/* -DestinationPath EMPTY1-Local-Reader.zip -Force
+
+      - name: Test file reader path restrictions
+        shell: pwsh
+        run: |
+          & "$PWD/package/EMPTY1.Reader.exe" --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Local reader self-test failed with exit code $LASTEXITCODE" }
+          Write-Host "Local reader self-test passed."
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: EMPTY1-Local-Reader
+          path: EMPTY1-Local-Reader.zip
+          if-no-files-found: error
+          retention-days: 30

@@ -103,6 +103,8 @@ assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"Older lazy-loaded 
 composer.innerText="Read the latest log";
 composer.textContent=composer.innerText;
 listeners.keydown[0]({key:"Enter",shiftKey:false,isComposing:false,target:composer});
+// Query-string/model changes do not change the conversation identity.
+context.location.href="https://chatgpt.com/c/test?model=changed";
 messages.push(message("user","Read the latest log"));
 messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]'));
 intervals[0]();

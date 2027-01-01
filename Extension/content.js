@@ -10,7 +10,7 @@
   const processedByMessage = new WeakMap();
   const pendingSubmissions = [];
   let activeUser = null;
-  let activeConversation = location.href;
+  let activeConversation = new URL(location.href).pathname;
   let statusElement = null;
   let hostReady = false;
 
@@ -84,7 +84,7 @@
     if (previous && previous.text === text && previous.href === location.href && now - previous.time < 1500)
       return;
 
-    pendingSubmissions.push({ text, href: location.href, time: now, source });
+    pendingSubmissions.push({ text, href: new URL(location.href).pathname, time: now, source });
     while (pendingSubmissions.length > 5) pendingSubmissions.shift();
     setStatus("ChatGPT send action detected. Matching the new user message…");
   }
@@ -181,7 +181,7 @@
   }
 
   function submissionMatches(submission, userNode) {
-    if (submission.href !== location.href) return false;
+    if (submission.href !== new URL(location.href).pathname) return false;
     const actual = normalizeText(userNode.innerText || userNode.textContent || "");
     if (!submission.text) return true;
     if (actual === submission.text) return true;
@@ -190,17 +190,18 @@
   }
 
   function scanMessages() {
-    if (activeConversation !== location.href) {
-      const previousPath = new URL(activeConversation).pathname;
-      const nextPath = new URL(location.href).pathname;
+    const currentPath = new URL(location.href).pathname;
+    if (activeConversation !== currentPath) {
+      const previousPath = activeConversation;
+      const nextPath = currentPath;
       const newConversationWasCreated = previousPath === "/" && /^\/c\//.test(nextPath);
       if (newConversationWasCreated) {
         // ChatGPT changes "/" to "/c/<id>" after accepting the first submitted message.
-        for (const submission of pendingSubmissions) submission.href = location.href;
+        for (const submission of pendingSubmissions) submission.href = currentPath;
       } else {
         pendingSubmissions.length = 0;
       }
-      activeConversation = location.href;
+      activeConversation = currentPath;
       activeUser = null;
       for (const node of document.querySelectorAll(messageSelector)) {
         const role = roleOf(node);
@@ -216,7 +217,7 @@
     const now = Date.now();
 
     for (let i = pendingSubmissions.length - 1; i >= 0; i--) {
-      if (now - pendingSubmissions[i].time > 30000 || pendingSubmissions[i].href !== location.href)
+      if (now - pendingSubmissions[i].time > 30000 || pendingSubmissions[i].href !== currentPath)
         pendingSubmissions.splice(i, 1);
     }
 

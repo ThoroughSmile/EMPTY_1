@@ -7,10 +7,18 @@ const vm = require("node:vm");
 const source = fs.readFileSync(__dirname + "/content.js", "utf8");
 const sent = [];
 const intervals = [];
-const listeners = {};
-const users = [];
-const assistants = [];
+const messages = [];
 const body = { appendChild() {} };
+
+function message(role, text) {
+  return {
+    innerText: text,
+    textContent: text,
+    getAttribute(name) {
+      return name === "data-message-author-role" ? role : null;
+    }
+  };
+}
 
 const document = {
   body,
@@ -19,15 +27,12 @@ const document = {
   createElement() { return { style: {}, remove() {}, textContent: "", id: "" }; },
   querySelector() { return null; },
   querySelectorAll(selector) {
-    if (selector.includes("data-message-author-role") && selector.includes("assistant")) return assistants;
-    if (selector.includes("data-message-author-role") && selector.includes("user")) return users;
-    if (selector.includes("button")) return [];
+    if (selector === '[data-message-author-role]') return messages;
+    if (selector === "button") return [];
     return [];
   },
-  addEventListener(type, callback) {
-    (listeners[type] ||= []).push(callback);
-  },
-  execCommand() {},
+  execCommand() { return false; },
+  addEventListener() {},
 };
 class FakeMutationObserver {
   constructor(callback) { this.callback = callback; }
@@ -37,7 +42,7 @@ const window = { setInterval(callback) { intervals.push(callback); return interv
 const chrome = {
   runtime: {
     lastError: null,
-    sendMessage(message) { sent.push(message); },
+    sendMessage(request) { sent.push(request); },
   },
 };
 const context = {
@@ -46,55 +51,56 @@ const context = {
   MutationObserver: FakeMutationObserver,
   console: { info() {}, error() {} },
   setTimeout() { return 1; },
+  Date,
+  InputEvent: class {},
   HTMLTextAreaElement: class {},
 };
+messages.push(
+  message("user", "old request"),
+  message("assistant", 'Old marker [[EMPTY1_READ D:\\old\\file.txt]]')
+);
+
 vm.runInNewContext(source, context, { filename: "content.js" });
-assert.equal(intervals.length, 1, "Assistant message scanner should be scheduled");
-
-function fire(type, event) {
-  for (const listener of listeners[type] || []) listener(event);
-}
-
-const oldUser = { innerText: "previous request" };
-const oldAssistant = { innerText: '[[EMPTY1_READ D:\\old\\file.txt]]' };
-users.push(oldUser);
-assistants.push(oldAssistant);
+assert.equal(intervals.length, 1, "Message scanner should be scheduled");
 intervals[0]();
 assert.equal(sent.length, 0, "Old conversation markers must never run after load");
 
-// Reproduce both timing races: an assistant placeholder appears before the new
-// user node, and that user node is first inserted with empty text.
-fire("submit", { target: { querySelector() { return {}; } } });
-const earlyPlaceholder = { innerText: "" };
-assistants.push(earlyPlaceholder);
-intervals[0]();
-const newUser = { innerText: "" };
-users.push(newUser);
+// The new user node is initially empty. No button, form, or keyboard event is fired.
+const newUser = message("user", "");
+messages.push(newUser);
 intervals[0]();
 newUser.innerText = "Please read the source file now.";
+newUser.textContent = newUser.innerText;
+
+// ChatGPT creates an empty assistant response node after the user node, then streams
+// its marker into the same node. The detector must not require synchronous text.
+const assistant = message("assistant", "");
+messages.push(assistant);
 intervals[0]();
-earlyPlaceholder.innerText = '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]';
+assistant.innerText = '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]';
+assistant.textContent = assistant.innerText;
 intervals[0]();
-assert.equal(sent.length, 1, "A marker in an early assistant placeholder must run after an initially empty user node is detected");
+assert.equal(sent.length, 1, "A streamed marker in a new assistant message must run");
 assert.equal(sent[0].type, "EMPTY1_TOOL");
 assert.equal(sent[0].command.action, "read");
 assert.equal(sent[0].command.path, "D:\\AI\\model_playground\\bot.py.txt");
 
 intervals[0]();
-assert.equal(sent.length, 1, "The same response marker must not execute twice");
+assert.equal(sent.length, 1, "The same marker must not execute twice");
 
-// Keyboard Enter is supported when ChatGPT sends without a form submit event.
-fire("keydown", {
-  key: "Enter", shiftKey: false, isComposing: false,
-  target: { closest() { return {}; } }
-});
-const nextUser = { innerText: "Read the log range." };
-users.push(nextUser);
-const reasoningMessage = { innerText: "Working through the request." };
-const nextAssistant = { innerText: '[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]' };
-assistants.push(reasoningMessage, nextAssistant);
+// Old history inserted above the active user turn must not be executed.
+messages.splice(0, 0, message("user", "lazy-loaded old history"), message("assistant", '[[EMPTY1_READ D:\\old\\again.txt]]'));
 intervals[0]();
-assert.equal(sent.length, 2, "A later assistant message in the same turn must be scanned");
+assert.equal(sent.length, 1, "Lazy-loaded history above the active turn must be ignored");
+
+// A later user message and a second assistant message must work without special UI events.
+const nextUser = message("user", "");
+messages.push(nextUser);
+intervals[0]();
+const nextAssistant = message("assistant", '[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]');
+messages.push(nextAssistant);
+intervals[0]();
+assert.equal(sent.length, 2, "A later turn must also be detected without relying on send events");
 assert.equal(sent[1].command.action, "read");
 assert.equal(sent[1].command.path, "D:\\AI\\logs\\latest.log");
 assert.equal(sent[1].command.startLine, 20);

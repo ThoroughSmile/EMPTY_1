@@ -4,13 +4,16 @@
 
   const toolPattern = /\[\[EMPTY1_TOOL\s+([\s\S]*?)\s*\]\]/g;
   const readPattern = /\[\[EMPTY1_READ\s+([^\]\r\n]+?)\s*\]\]/g;
-  const userSelector = '[data-message-author-role="user"]';
-  const assistantSelector = '[data-message-author-role="assistant"]';
+  const messageSelector = '[data-message-author-role]';
   const processedByMessage = new WeakMap();
-  let waitingForUserMessage = false;
-  let userBaseline = new Set();
-  let currentTurnHasUser = false;
-  let assistantBaseline = new Set();
+  const knownUsers = new WeakSet();
+  const baselineAssistants = new WeakSet();
+  let latestNewUserMessage = null;
+
+  function roleOf(node) {
+    return node?.getAttribute?.("data-message-author-role") ||
+      node?.dataset?.messageAuthorRole || "";
+  }
 
   function toast(message) {
     const old = document.getElementById("empty1-reader-toast");
@@ -27,35 +30,6 @@
     document.body?.appendChild(el);
     setTimeout(() => el.remove(), 7000);
   }
-
-  function armTurn() {
-    // Snapshot message identities before ChatGPT inserts the new user turn.
-    // Do not compare message text: ChatGPT can first insert an empty message node
-    // and populate it asynchronously, which previously caused a permanent miss.
-    if (waitingForUserMessage) return;
-    waitingForUserMessage = true;
-    currentTurnHasUser = false;
-    userBaseline = new Set(document.querySelectorAll(userSelector));
-    assistantBaseline = new Set(document.querySelectorAll(assistantSelector));
-    toast("EMPTY1 detected prompt submission; waiting for the new ChatGPT message.");
-  }
-
-  // Capture form submission, send-button clicks, and ChatGPT's Enter-to-send path.
-  // The guard prevents duplicate arming when click and submit both fire.
-  document.addEventListener("submit", event => {
-    if (event.target?.querySelector?.('[contenteditable="true"][data-testid="prompt-textarea"], textarea')) armTurn();
-  }, true);
-
-  document.addEventListener("click", event => {
-    const button = event.target?.closest?.('button[data-testid="send-button"], button[aria-label="Send prompt"]');
-    if (button) armTurn();
-  }, true);
-
-  document.addEventListener("keydown", event => {
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
-    const composer = event.target?.closest?.('[contenteditable="true"][data-testid="prompt-textarea"], [contenteditable="true"][role="textbox"], textarea');
-    if (composer) armTurn();
-  }, true);
 
   function parseCommands(text) {
     const commands = [];
@@ -88,29 +62,40 @@
     return commands;
   }
 
-  function scanAssistant() {
-    const users = Array.from(document.querySelectorAll(userSelector));
-    if (waitingForUserMessage && users.some(node => !userBaseline.has(node))) {
-      waitingForUserMessage = false;
-      currentTurnHasUser = true;
+  function scanMessages() {
+    const messages = Array.from(document.querySelectorAll(messageSelector));
+    const users = messages.filter(node => roleOf(node) === "user");
+    const lastUser = users[users.length - 1] || null;
+
+    // A message node is the identity of a submission. Do not depend on send-button
+    // labels, form events, composer text, or the text being populated synchronously.
+    // The last user node is used so history lazily inserted above the conversation
+    // cannot activate old assistant messages.
+    if (lastUser && !knownUsers.has(lastUser)) {
+      // Newly inserted older history nodes are not the active submission.
+      for (const node of users) {
+        if (node !== lastUser && !knownUsers.has(node)) knownUsers.add(node);
+      }
+      knownUsers.add(lastUser);
+      latestNewUserMessage = lastUser;
       toast("EMPTY1 detected the new user message; watching the assistant response.");
     }
 
-    if (!currentTurnHasUser) return;
+    if (!latestNewUserMessage) return;
+    const userIndex = messages.indexOf(latestNewUserMessage);
+    if (userIndex < 0) return;
 
-    // Process every assistant node created after this user submission, not just
-    // the first one. ChatGPT may insert a placeholder early or split a response
-    // into multiple assistant messages before the final visible response.
-    const assistants = Array.from(document.querySelectorAll(assistantSelector));
-    for (const node of assistants) {
-      if (assistantBaseline.has(node)) continue;
-      const text = node.innerText || node.textContent || "";
+    for (let i = userIndex + 1; i < messages.length; i++) {
+      const node = messages[i];
+      if (roleOf(node) !== "assistant" || baselineAssistants.has(node)) continue;
+
       let processed = processedByMessage.get(node);
       if (!processed) {
         processed = new Set();
         processedByMessage.set(node, processed);
       }
 
+      const text = node.innerText || node.textContent || "";
       for (const item of parseCommands(text)) {
         if (processed.has(item.key)) continue;
         processed.add(item.key);
@@ -127,26 +112,46 @@
       return;
     }
 
-    toast("EMPTY1 is executing: " + action + "…");
-    chrome.runtime.sendMessage({ type: "EMPTY1_TOOL", command }, response => {
-      const lastError = chrome.runtime.lastError;
-      if (lastError) {
-        console.error("[EMPTY1] Extension messaging failed:", lastError.message);
-        toast("EMPTY1 extension error: " + lastError.message);
-        return;
-      }
-      if (!response) {
-        toast("EMPTY1 received no response from the Windows development service.");
-        return;
-      }
-      const payload = [
-        "[EMPTY1 TOOL RESULT]",
-        "Operation: " + action,
-        "The following is the actual result returned by the local Windows program.",
-        JSON.stringify(response, null, 2)
-      ].join("\n");
-      submitResult(payload);
-    });
+    toast("EMPTY1 detected a " + action + " request; contacting the Windows service…");
+    try {
+      chrome.runtime.sendMessage({ type: "EMPTY1_TOOL", command }, response => {
+        const lastError = chrome.runtime.lastError;
+        if (lastError) {
+          console.error("[EMPTY1] Extension messaging failed:", lastError.message);
+          toast("EMPTY1 extension error: " + lastError.message);
+          return;
+        }
+        if (!response) {
+          toast("EMPTY1 received no response from the Windows development service.");
+          return;
+        }
+        if (response.ok === false && response.error)
+          toast("EMPTY1 Windows service error: " + response.error);
+
+        const payload = [
+          "[EMPTY1 TOOL RESULT]",
+          "Operation: " + action,
+          "The following is the actual result returned by the local Windows program.",
+          JSON.stringify(response, null, 2)
+        ].join("\n");
+        submitResult(payload);
+      });
+    } catch (error) {
+      console.error("[EMPTY1] Could not send the tool request:", error);
+      toast("EMPTY1 could not contact its extension background service: " + error.message);
+    }
+  }
+
+  function findSendButton() {
+    const candidates = Array.from(document.querySelectorAll("button"));
+    return candidates.find(button => {
+      const description = [
+        button.getAttribute?.("aria-label"),
+        button.getAttribute?.("title"),
+        button.getAttribute?.("data-testid")
+      ].filter(Boolean).join(" ").toLowerCase();
+      return description.includes("send");
+    }) || null;
   }
 
   function submitResult(text) {
@@ -154,29 +159,39 @@
     function attempt() {
       const composer = document.querySelector('[contenteditable="true"][data-testid="prompt-textarea"]') ||
         document.querySelector('[contenteditable="true"][role="textbox"]') ||
+        document.querySelector('[contenteditable="true"]') ||
         document.querySelector("textarea");
       if (!composer) {
         if (Date.now() < deadline) return setTimeout(attempt, 350);
         toast("The operation completed, but ChatGPT's message box was not found.");
         return;
       }
-      const current = composer instanceof HTMLTextAreaElement ? composer.value.trim() : (composer.innerText || "").trim();
+
+      const current = composer instanceof HTMLTextAreaElement
+        ? composer.value.trim()
+        : (composer.innerText || composer.textContent || "").trim();
       if (current) {
         if (Date.now() < deadline) return setTimeout(attempt, 500);
         toast("The operation completed. The message box contains a draft; result was not sent.");
         return;
       }
+
       composer.focus();
       if (composer instanceof HTMLTextAreaElement) {
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-        if (setter) setter.call(composer, text); else composer.value = text;
-        composer.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+        if (setter) setter.call(composer, text);
+        else composer.value = text;
       } else {
-        document.execCommand("insertText", false, text);
+        const inserted = document.execCommand("insertText", false, text);
+        const visible = composer.innerText || composer.textContent || "";
+        if (!inserted && !visible) composer.textContent = text;
       }
+      composer.dispatchEvent(new InputEvent("input", {
+        bubbles: true, inputType: "insertText", data: text
+      }));
+
       setTimeout(() => {
-        const sendButton = document.querySelector('button[data-testid="send-button"]') ||
-          Array.from(document.querySelectorAll("button")).find(button => /send/i.test(button.getAttribute("aria-label") || ""));
+        const sendButton = findSendButton();
         if (!sendButton || sendButton.disabled) {
           toast("The tool result is ready in the message box. Press Send to return it to ChatGPT.");
           return;
@@ -188,11 +203,17 @@
     attempt();
   }
 
-  // Existing conversation messages are excluded by the per-submission baseline sets.
+  // Baseline only the messages that exist when the extension loads. New assistant
+  // message nodes after a newly inserted user message are eligible; old history is not.
+  for (const node of document.querySelectorAll(messageSelector)) {
+    const role = roleOf(node);
+    if (role === "user") knownUsers.add(node);
+    if (role === "assistant") baselineAssistants.add(node);
+  }
 
-  const observer = new MutationObserver(scanAssistant);
+  const observer = new MutationObserver(scanMessages);
   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-  window.setInterval(scanAssistant, 400);
+  window.setInterval(scanMessages, 250);
 
   console.info("[EMPTY1] Development bridge loaded on ChatGPT:", location.href);
   toast("EMPTY1 is connected to this ChatGPT tab.");

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using System.Security.Principal;
+using System.Security.Cryptography;
 
 namespace EMPTY1.LocalReader;
 
@@ -58,6 +59,7 @@ internal sealed class SetupForm : Form
         AddButton("Open Chrome extensions", 26, 178, 180, () => Open("chrome://extensions"));
         AddButton("Open Edge extensions", 216, 178, 180, () => Open("edge://extensions"));
         AddButton("Uninstall", 416, 178, 105, Uninstall);
+        AddButton("Verify installation", 532, 178, 125, VerifyInstallation);
         Controls.Add(new Label { Text = "Advanced workspace permissions", AutoSize = true,
             Font = new("Segoe UI", 10, System.Drawing.FontStyle.Bold), Location = new(26, 232) });
         Controls.Add(restrictWorkspace);
@@ -120,13 +122,15 @@ internal sealed class SetupForm : Form
             if (!PathsEqual(sourceExtension, newExtensionPath))
                 CopyDirectory(sourceExtension, newExtensionPath);
 
+            string chromiumExtensionManifestPath = Path.Combine(sourceExtension, "chromium", "manifest.json");
+            string chromiumExtensionId = GetChromiumExtensionId(chromiumExtensionManifestPath);
             var chromiumManifest = new
             {
                 name = "com.empty1.localreader",
                 description = "EMPTY1 local development tools",
                 path = installedExe,
                 type = "stdio",
-                allowed_origins = new[] { "chrome-extension://hhoeffbcgaeichemalnloimkgonbjndl/" }
+                allowed_origins = new[] { "chrome-extension://" + chromiumExtensionId + "/" }
             };
             var chromiumManifestPath = Path.Combine(newHome, "native-host-chromium.json");
             File.WriteAllText(chromiumManifestPath,
@@ -138,7 +142,7 @@ internal sealed class SetupForm : Form
             var firefoxManifest = new
             {
                 name = "com.empty1.localreader",
-                description = "EMPTY1 read-only local file access",
+                description = "EMPTY1 local development tools",
                 path = installedExe,
                 type = "stdio",
                 allowed_extensions = new[] { "empty1-local-access@mozilla.org" }
@@ -237,6 +241,74 @@ internal sealed class SetupForm : Form
         key.SetValue("", manifestPath, RegistryValueKind.String);
     }
 
+    private static string GetChromiumExtensionId(string manifestPath)
+    {
+        if (!File.Exists(manifestPath))
+            throw new FileNotFoundException("The separate Chromium extension package is missing.", manifestPath);
+        using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        if (!document.RootElement.TryGetProperty("key", out var keyValue) || keyValue.ValueKind != JsonValueKind.String)
+            throw new InvalidDataException("The Chromium extension manifest must contain its fixed public key.");
+        byte[] publicKey = Convert.FromBase64String(keyValue.GetString()!);
+        byte[] digest = SHA256.HashData(publicKey);
+        return string.Concat(digest.Take(16).SelectMany(value => new[]
+        {
+            (char)('a' + (value >> 4)),
+            (char)('a' + (value & 0x0F))
+        }));
+    }
+
+    private void VerifyInstallation()
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(Home) || !Directory.Exists(Home))
+                throw new InvalidOperationException("No saved installation was found. Install EMPTY1 first.");
+
+            string runtimeExe = Path.Combine(Home, "Runtime", "EMPTY1.Reader.exe");
+            string firefoxManifest = Path.Combine(Home, "native-host-firefox.json");
+            string chromiumManifest = Path.Combine(Home, "native-host-chromium.json");
+            string firefoxExtension = Path.Combine(Home, "Extension", "manifest.json");
+            string chromiumExtension = Path.Combine(Home, "Extension", "chromium", "manifest.json");
+            var failures = new List<string>();
+            if (!File.Exists(runtimeExe)) failures.Add("Windows native-host executable is missing.");
+            if (!File.Exists(firefoxManifest)) failures.Add("Firefox native-host manifest is missing.");
+            if (!File.Exists(chromiumManifest)) failures.Add("Chromium native-host manifest is missing.");
+            if (!File.Exists(firefoxExtension)) failures.Add("Firefox extension manifest is missing.");
+            if (!File.Exists(chromiumExtension)) failures.Add("Chromium extension manifest is missing.");
+
+            CheckRegistry(@"SoftwareMozillaNativeMessagingHostscom.empty1.localreader", firefoxManifest, "Firefox", failures);
+            CheckRegistry(@"SoftwareGoogleChromeNativeMessagingHostscom.empty1.localreader", chromiumManifest, "Chrome", failures);
+            CheckRegistry(@"SoftwareMicrosoftEdgeNativeMessagingHostscom.empty1.localreader", chromiumManifest, "Edge", failures);
+
+            string report = failures.Count == 0
+                ? "EMPTY1 installation files and Firefox, Chrome, and Edge native-host registrations are present."
+                : "EMPTY1 installation needs repair:
+
+• " + string.Join("
+• ", failures);
+            status.Text = report;
+            MessageBox.Show(this, report, "EMPTY1 installation check",
+                MessageBoxButtons.OK, failures.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "EMPTY1 installation check", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static void CheckRegistry(string keyPath, string expectedManifest, string browser, List<string> failures)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(keyPath, false);
+            string? actual = key?.GetValue("") as string;
+            if (string.IsNullOrWhiteSpace(actual) ||
+                !string.Equals(Path.GetFullPath(actual), Path.GetFullPath(expectedManifest), StringComparison.OrdinalIgnoreCase))
+                failures.Add(browser + " native-host registry entry is missing or points to the wrong manifest.");
+        }
+        catch (Exception ex) { failures.Add(browser + " registry check failed: " + ex.Message); }
+    }
+
     private void OpenExtensionFolder()
     {
         if (string.IsNullOrWhiteSpace(Home) || !Directory.Exists(ExtensionPath))
@@ -292,7 +364,12 @@ internal sealed class SetupForm : Form
             Path.Combine("Extension", "manifest.json"),
             Path.Combine("Extension", "background.js"),
             Path.Combine("Extension", "content.js"),
-            Path.Combine("Extension", "test-content.js")
+            Path.Combine("Extension", "test-content.js"),
+            Path.Combine("Extension", "test-background.js"),
+            Path.Combine("Extension", "chromium", "manifest.json"),
+            Path.Combine("Extension", "chromium", "background.js"),
+            Path.Combine("Extension", "chromium", "content.js"),
+            "README.txt"
         };
         foreach (var relative in files)
         {
@@ -412,7 +489,11 @@ internal static class NativeHost
             if (request is null) return Write(output, Response.Fail("Invalid request."));
             return Write(output, DevelopmentTools.Execute(request));
         }
-        catch { return 1; }
+        catch (Exception ex)
+        {
+            try { return Write(output, Response.Fail("Native host protocol failure: " + ex.Message)); }
+            catch { return 1; }
+        }
     }
     private static int Write(Stream output, Response response)
     {
@@ -541,6 +622,9 @@ internal static class SelfTest
             // Launch the actual published executable with Firefox's documented arguments,
             // then exchange a length-prefixed request over the inherited standard streams.
             if (!NativeHostProcessTest(root, file)) return 12;
+            if (!NativeHostBackgroundProcessTest(root)) return 14;
+            string elevationRequestPath = Path.Combine(root, "elevation.request.json");
+            if (ElevatedRunner.ResponsePathFor(elevationRequestPath) != Path.Combine(root, "elevation.request.response.json")) return 15;
             int developmentTests = DevelopmentToolsSelfTest.Run();
             return developmentTests;
         }
@@ -550,11 +634,17 @@ internal static class SelfTest
 
     private static bool NativeHostProcessTest(string root, string file)
     {
+        return NativeHostInvocationTest(root, new { action = "read", path = file }, firefox: true) &&
+            NativeHostInvocationTest(root, new { action = "read", path = file }, firefox: false);
+    }
+
+    private static bool NativeHostInvocationTest(string root, object command, bool firefox)
+    {
         try
         {
             string hostManifest = Path.Combine(root, "native-host-test.json");
             File.WriteAllText(hostManifest, "{}");
-            var request = JsonSerializer.SerializeToUtf8Bytes(new { action = "read", path = file });
+            var request = JsonSerializer.SerializeToUtf8Bytes(command);
             var frame = new byte[4 + request.Length];
             BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), request.Length);
             request.CopyTo(frame.AsSpan(4));
@@ -568,13 +658,19 @@ internal static class SelfTest
                 RedirectStandardError = true,
                 CreateNoWindow = true
             };
-            // Firefox native messaging passes these two arguments on Windows.
-            start.ArgumentList.Add(hostManifest);
-            start.ArgumentList.Add("empty1-local-access@mozilla.org");
+            if (firefox)
+            {
+                start.ArgumentList.Add(hostManifest);
+                start.ArgumentList.Add("empty1-local-access@mozilla.org");
+            }
+            else
+            {
+                start.ArgumentList.Add("chrome-extension://hhoeffbcgaeichemalnloimkgonbjndl/");
+                start.ArgumentList.Add("--parent-window=0");
+            }
 
             using var process = Process.Start(start);
             if (process is null) return false;
-
             process.StandardInput.BaseStream.Write(frame);
             process.StandardInput.BaseStream.Flush();
             process.StandardInput.Close();
@@ -590,6 +686,72 @@ internal static class SelfTest
             var actual = JsonSerializer.Deserialize<Response>(responseBytes,
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             return actual is not null && actual.Ok && actual.Content == "one\ntwo\nthree";
+        }
+        catch { return false; }
+    }
+
+    private static bool NativeHostBackgroundProcessTest(string root)
+    {
+        try
+        {
+            string completedFile = Path.Combine(root, "native-host-background-complete.txt");
+            string command = "echo EMPTY1_NATIVE_BACKGROUND_OK>\"" + completedFile + "\"";
+            var requestObject = new Request
+            {
+                Action = "start",
+                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                Arguments = new[] { "/d", "/c", command },
+                WorkingDirectory = root,
+                TimeoutMs = 15000
+            };
+            var request = JsonSerializer.SerializeToUtf8Bytes(requestObject);
+            var frame = new byte[4 + request.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), request.Length);
+            request.CopyTo(frame.AsSpan(4));
+
+            string hostManifest = Path.Combine(root, "native-host-background-test.json");
+            File.WriteAllText(hostManifest, "{}");
+            var start = new ProcessStartInfo
+            {
+                FileName = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the current executable."),
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            start.ArgumentList.Add(hostManifest);
+            start.ArgumentList.Add("empty1-local-access@mozilla.org");
+
+            using var host = Process.Start(start);
+            if (host is null) return false;
+            host.StandardInput.BaseStream.Write(frame);
+            host.StandardInput.BaseStream.Flush();
+            host.StandardInput.Close();
+
+            Span<byte> header = stackalloc byte[4];
+            ReadExactly(host.StandardOutput.BaseStream, header);
+            int responseSize = BinaryPrimitives.ReadInt32LittleEndian(header);
+            if (responseSize < 2 || responseSize > 900 * 1024) return false;
+            var responseBytes = new byte[responseSize];
+            ReadExactly(host.StandardOutput.BaseStream, responseBytes);
+            if (!host.WaitForExit(5000) || host.ExitCode != 0) return false;
+
+            var started = JsonSerializer.Deserialize<Response>(responseBytes,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (started is null || !started.Ok || string.IsNullOrWhiteSpace(started.JobId)) return false;
+
+            for (int attempt = 0; attempt < 100; attempt++)
+            {
+                var state = ProcessSupervisor.Status(new Request { Action = "status", JobId = started.JobId });
+                if (state.ProcessState == "completed")
+                    return File.Exists(completedFile) &&
+                        File.ReadAllText(completedFile).Contains("EMPTY1_NATIVE_BACKGROUND_OK", StringComparison.Ordinal);
+                if (state.ProcessState == "failed" || state.ProcessState == "timedOut" || state.ProcessState == "stopped")
+                    return false;
+                Thread.Sleep(100);
+            }
+            return false;
         }
         catch { return false; }
     }
@@ -639,6 +801,7 @@ internal static class DevelopmentTools
     {
         return (request.Action ?? "").Trim().ToLowerInvariant() switch
         {
+            "ping" => new Response { Ok = true, Content = "EMPTY1 native messaging host is ready.", Path = Environment.ProcessPath, ProcessId = Environment.ProcessId },
             "read" => Reader.Read(request),
             "list" => List(request),
             "search" => Search(request),
@@ -653,7 +816,7 @@ internal static class DevelopmentTools
             "status" => ProcessSupervisor.Status(request),
             "output" => ProcessSupervisor.Output(request),
             "stop" => ProcessSupervisor.Stop(request),
-            _ => Response.Fail("Unknown action. Supported actions: read, list, search, write, update, replace, copy, move, delete, mkdir, run, build, test, debug, start, status, output, stop.")
+            _ => Response.Fail("Unknown action. Supported actions: ping, read, list, search, write, update, replace, copy, move, delete, mkdir, run, build, test, debug, start, status, output, stop.")
         };
     }
 
@@ -1064,7 +1227,7 @@ internal static class ElevatedRunner
         Directory.CreateDirectory(root);
         string id = Guid.NewGuid().ToString("N");
         string requestPath = Path.Combine(root, id + ".request.json");
-        string responsePath = Path.Combine(root, id + ".response.json");
+        string responsePath = ResponsePathFor(requestPath);
         File.WriteAllText(requestPath, JsonSerializer.Serialize(request), new UTF8Encoding(false));
         try
         {
@@ -1105,6 +1268,9 @@ internal static class ElevatedRunner
         }
     }
 
+    internal static string ResponsePathFor(string requestPath) =>
+        Path.ChangeExtension(requestPath, ".response.json");
+
     public static int Run(string requestPath)
     {
         try
@@ -1114,7 +1280,7 @@ internal static class ElevatedRunner
             if (request is null) return 2;
             request.RunAsAdmin = false;
             var response = DevelopmentTools.ExecuteCore(request);
-            string responsePath = Path.ChangeExtension(requestPath, ".response.json");
+            string responsePath = ResponsePathFor(requestPath);
             File.WriteAllText(responsePath, JsonSerializer.Serialize(response), new UTF8Encoding(false));
             return response.Ok ? 0 : 1;
         }
@@ -1138,22 +1304,14 @@ internal static class ProcessSupervisor
         try
         {
             string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate EMPTY1.Reader.exe.");
-            var start = new ProcessStartInfo
-            {
-                FileName = executable,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            start.ArgumentList.Add("--process-supervisor");
-            start.ArgumentList.Add(requestPath);
-            using var worker = Process.Start(start);
-            if (worker is null) return Response.Fail("Windows did not start the background process supervisor.");
+            int processId = DetachedProcessLauncher.Start(executable, new[] { "--process-supervisor", requestPath });
             return new Response
             {
                 Ok = true,
                 JobId = id,
+                ProcessId = processId,
                 ProcessState = "starting",
-                Content = "Background process started. Use status, output, and stop with this jobId."
+                Content = "Background process started outside the browser's native-host job. Use status, output, and stop with this jobId."
             };
         }
         catch (Exception ex)
@@ -1232,7 +1390,9 @@ internal static class ProcessSupervisor
             string requestPath = Path.Combine(GetJobDirectory(jobId), "request.json");
             if (!File.Exists(requestPath)) return null;
             var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions);
-            return string.IsNullOrWhiteSpace(request?.WorkingDirectory) ? null : Path.GetFullPath(request.WorkingDirectory);
+            return string.IsNullOrWhiteSpace(request?.WorkingDirectory)
+                ? Environment.CurrentDirectory
+                : Path.GetFullPath(request.WorkingDirectory);
         }
         catch { return null; }
     }

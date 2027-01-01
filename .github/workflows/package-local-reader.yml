@@ -33,15 +33,22 @@ jobs:
           node --check Extension/background.js
           if ($LASTEXITCODE -ne 0) { throw "background.js syntax check failed" }
           node --check Extension/content.js
+          node --check Extension/chromium/background.js
+          node --check Extension/chromium/content.js
           if ($LASTEXITCODE -ne 0) { throw "content.js syntax check failed" }
           node Extension/test-content.js
           if ($LASTEXITCODE -ne 0) { throw "content.js behavior tests failed" }
           node Extension/test-background.js
           if ($LASTEXITCODE -ne 0) { throw "background native-messaging tests failed" }
           $manifest = Get-Content Extension/manifest.json -Raw | ConvertFrom-Json
-          if ($manifest.manifest_version -ne 3) { throw "Unexpected extension manifest version" }
+          if ($manifest.manifest_version -ne 3) { throw "Unexpected Firefox extension manifest version" }
           if ($manifest.browser_specific_settings.gecko.id -ne "empty1-local-access@mozilla.org") { throw "Firefox add-on ID is missing or incorrect" }
           if ($manifest.background.scripts -notcontains "background.js") { throw "Firefox background script is missing" }
+          if ($manifest.background.service_worker) { throw "Firefox manifest must not use Chromium service_worker configuration" }
+          $chromium = Get-Content Extension/chromium/manifest.json -Raw | ConvertFrom-Json
+          if ($chromium.manifest_version -ne 3 -or $chromium.background.service_worker -ne "background.js") { throw "Chromium extension manifest is invalid" }
+          if ($chromium.background.scripts) { throw "Chromium manifest must not use Firefox background.scripts configuration" }
+          if ($chromium.host_permissions -notcontains "https://chatgpt.com/*") { throw "Chromium ChatGPT host permission is missing" }
 
       - name: Publish self-contained Windows application into repository
         shell: pwsh
@@ -61,7 +68,16 @@ jobs:
         run: |
           $test = Start-Process -FilePath "$PWD/dist/EMPTY1-Local-Access/EMPTY1.Reader.exe" -ArgumentList "--self-test" -Wait -PassThru
           if ($test.ExitCode -ne 0) { throw "Local file access self-test failed with exit code $($test.ExitCode)" }
-          Write-Host "Read, edit, search, file operations, foreground execution, background start/status/output/stop, native messaging, and packaged-process tests passed."
+          Write-Host "File operations, Firefox and Chromium native protocol, detached background-job survival, elevation response paths, and package self-tests passed."
+          $source = Get-ChildItem Extension -File -Recurse
+          foreach ($file in $source) {
+            $relative = $file.FullName.Substring((Resolve-Path Extension).Path.Length).TrimStart('\')
+            $packaged = Join-Path "dist/EMPTY1-Local-Access/Extension" $relative
+            if (!(Test-Path $packaged)) { throw "Packaged extension file is missing: $relative" }
+            $sourceHash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash
+            $packageHash = (Get-FileHash $packaged -Algorithm SHA256).Hash
+            if ($sourceHash -ne $packageHash) { throw "Packaged extension file is stale: $relative" }
+          }
 
       - name: Commit tested Windows application to main
         shell: pwsh

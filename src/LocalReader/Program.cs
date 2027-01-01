@@ -217,6 +217,37 @@ internal sealed class SetupForm : Form
         key.SetValue("", manifestPath, RegistryValueKind.String);
     }
 
+    internal static bool IsOwnedRegistrationPath(string? registeredManifest, string expectedManifest)
+    {
+        if (string.IsNullOrWhiteSpace(registeredManifest) || string.IsNullOrWhiteSpace(expectedManifest))
+            return false;
+        try
+        {
+            return string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(registeredManifest)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(expectedManifest)),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    private static bool UnregisterOwned(string keyPath, string expectedManifest)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(keyPath, false);
+            if (key is null) return true;
+            string? registeredManifest = key.GetValue("") as string;
+            if (!string.IsNullOrWhiteSpace(registeredManifest) &&
+                !IsOwnedRegistrationPath(registeredManifest, expectedManifest))
+                return false;
+
+            Registry.CurrentUser.DeleteSubKeyTree(keyPath, false);
+            return true;
+        }
+        catch (ArgumentException) { return true; }
+    }
+
     internal static void PrepareInstallFiles(
         string sourceExe,
         string sourceRuntimeDirectory,
@@ -454,13 +485,24 @@ internal sealed class SetupForm : Form
             return;
         try
         {
-            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", false);
-            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", false);
-            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", false);
+            var preservedRegistrations = new List<string>();
+            if (!UnregisterOwned(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader",
+                Path.Combine(Home, "native-host-firefox.json")))
+                preservedRegistrations.Add("Firefox");
+            if (!UnregisterOwned(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader",
+                Path.Combine(Home, "native-host-chromium.json")))
+                preservedRegistrations.Add("Chrome");
+            if (!UnregisterOwned(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader",
+                Path.Combine(Home, "native-host-chromium.json")))
+                preservedRegistrations.Add("Edge");
+
             Registry.CurrentUser.DeleteSubKeyTree(SettingsKey, false);
             RemoveOwnedFiles(Home);
             Home = "";
-            status.Text = "Removed EMPTY1. Other files in the selected folder were left untouched.";
+            status.Text = preservedRegistrations.Count == 0
+                ? "Removed EMPTY1. Other files in the selected folder were left untouched."
+                : "Removed EMPTY1. Preserved browser native-host registrations that point to a different host: " +
+                  string.Join(", ", preservedRegistrations) + ". Other files in the selected folder were left untouched.";
         }
         catch (Exception ex)
         {
@@ -735,6 +777,9 @@ internal static class SelfTest
                 if (rootElement.GetProperty("background").TryGetProperty("scripts", out _)) return 21;
             }
             if (SetupForm.GetChromiumExtensionId(chromiumManifestPath) != "hhoeffbcgaeichemalnloimkgonbjndl") return 22;
+            if (!SetupForm.IsOwnedRegistrationPath(@"C:\EMPTY1\native-host.json", @"c:\empty1\native-host.json")) return 65;
+            if (SetupForm.IsOwnedRegistrationPath(@"C:\OtherHost\native-host.json", @"C:\EMPTY1\native-host.json")) return 66;
+            if (SetupForm.IsOwnedRegistrationPath(null, @"C:\EMPTY1\native-host.json")) return 67;
 
             string installSource = Path.Combine(root, "install-source");
             Directory.CreateDirectory(Path.Combine(installSource, "fr"));

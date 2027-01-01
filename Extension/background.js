@@ -196,8 +196,10 @@ async function getDiagnostics(command) {
 }
 async function handleLocalTool(command, sendResponse, requestId) {
   try {
-    const response = command.action === "fetch_result"
+    let response = command.action === "fetch_result"
       ? await fetchStoredResult(command) : await getDiagnostics(command);
+    if (command.action === "diagnostics")
+      response = await cacheLargeResponse("diagnostics", response);
     await appendDiagnostic({
       event: command.action === "fetch_result" ? "result_cache_read" : "diagnostics_read",
       requestId, action: command.action,

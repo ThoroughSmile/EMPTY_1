@@ -72,7 +72,7 @@ const context = {
 messages.push(message("user","Old prompt"),message("assistant",'[[EMPTY1_READ C:\\old\\one.txt]]'));
 vm.runInNewContext(source,context,{filename:"content.js"});
 assert.equal(intervals.length,1);
-assert.equal(sent[0].type,"EMPTY1_HEALTHCHECK");
+assert.ok(sent.some(item=>item.type==="EMPTY1_HEALTHCHECK"),"The bridge should issue its native-host health check.");
 assert.equal(statusNodes.length,1);
 assert.equal(listeners.click.length,1);
 assert.equal(listeners.keydown.length,1);

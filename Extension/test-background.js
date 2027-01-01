@@ -78,13 +78,29 @@ function invoke(message, url = "https://chatgpt.com/c/empty1-test") {
   });
   assert.equal(logged.ok, true);
 
+  storageData["empty1.diagnostics.v1"] = [
+    ...Array.from({ length: 48 }, (_, i) => ({
+      timestamp: new Date().toISOString(), event: "fixture_event_" + i,
+      requestId: "fixture-" + i, action: "read", conversationPath: "/fixture",
+      details: { message: "diagnostic detail ".repeat(90) }
+    })),
+    { timestamp: new Date().toISOString(), event: "submission_match_timeout", requestId: "r-timeout", action: "read", details: { source: "send-button" } },
+    { timestamp: new Date().toISOString(), event: "native_response_received", requestId: "r-native", action: "read", details: { durationMs: 12 } }
+  ];
   const diagnostics = await invoke({
     type: "EMPTY1_TOOL", requestId: "r-diag",
     command: { action: "diagnostics", limit: 50 }
   });
   assert.equal(diagnostics.ok, true);
-  assert.ok(diagnostics.events.some(event => event.event === "submission_match_timeout"));
-  assert.ok(diagnostics.events.some(event => event.event === "native_response_received"));
+  assert.equal(diagnostics.cached, true, "Large diagnostic reports should also be cached.");
+  assert.ok(diagnostics.resultId);
+  const diagnosticsPage = await invoke({
+    type: "EMPTY1_TOOL", requestId: "r-diag-page",
+    command: { action: "fetch_result", resultId: diagnostics.resultId, field: "json", offset: 0, length: 5000 }
+  });
+  assert.equal(diagnosticsPage.ok, true);
+  assert.equal(diagnosticsPage.returnedChars, 5000);
+  assert.equal(diagnosticsPage.hasMore, true);
 
   const callsBeforeFetchMiss = nativeCalls.length;
   const missing = await invoke({

@@ -10,9 +10,13 @@ Download Code → Download ZIP from the main branch. The compiled Windows applic
 
 No separate Actions artifact or second download is required.
 
+## Required GPT instructions
+
+EMPTY1 is a browser response-marker bridge, not a native ChatGPT tool registration. The extension cannot change the model's instructions. Before using EMPTY1 with a custom GPT, open `GPT-INSTRUCTIONS.md`, copy its contents into that GPT's **Configure → Instructions** field, and save the GPT. Without this step, the assistant may never emit a marker and EMPTY1 will correctly ignore ordinary replies. The same instructions are included in the packaged download as `GPT-INSTRUCTIONS.txt`.
+
 ## How it works
 
-The browser extension detects an EMPTY1 request in a new assistant response, forwards the structured request to the Windows native host, then returns the actual result as a new ChatGPT message.
+The browser extension detects a complete EMPTY1 request marker in a new assistant response, forwards the structured request to the Windows native host, then returns the actual result as a new ChatGPT message. It supports both the legacy message-role DOM and the newer Chat / Work conversation DOM. Automated fixtures cover both layouts; a health notification alone does not prove end-to-end model-to-result execution.
 
 Original read marker:
 
@@ -78,4 +82,4 @@ Run EMPTY1.Reader.exe from the extracted package. Verify installation checks the
 
 The fixed Firefox add-on ID and fixed Chromium public key authorize their respective native hosts. The extension accepts tool requests only from HTTPS ChatGPT tabs. Tool operations execute under the current Windows account's permissions.
 
-When ChatGPT loads, a transient status notification verifies the browser-to-Windows native-messaging path. If it reports that the extension loaded but the native host failed, use Install / Update and Verify installation in the Windows companion. If no notification appears, the browser may not have injected the extension into the ChatGPT tab.
+When ChatGPT loads, a transient status notification verifies the browser-to-Windows native-messaging ping. It does not verify model instructions, live-turn matching, tool execution, or result delivery. If the extension reports that the native host failed, use Install / Update and Verify installation in the Windows companion. If no notification appears, the browser may not have injected the extension into the ChatGPT tab.

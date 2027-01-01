@@ -2,7 +2,13 @@
   if (window.__empty1LocalReaderLoaded) return;
   window.__empty1LocalReaderLoaded = true;
 
-  const messageSelector = "[data-message-author-role]";
+  const legacyMessageSelector = "[data-message-author-role]";
+  const modernUserBubbleSelector = '[data-user-message-bubble="true"]';
+  const modernUserUnitSelector =
+    '[data-chatgpt-search-unit-key$=":user"], [data-content-search-unit-key$=":user"]';
+  const modernAssistantUnitSelector =
+    '[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"]';
+  const modernAssistantBodySelector = '[data-markdown-text-style="assistant-message"]';
   const toolMarkerPrefix = "[[EMPTY1_TOOL";
   const readPattern = /\[\[EMPTY1_READ\s+([^\r\n]+?)\s*\]\]/g;
   const knownUsers = new WeakSet();
@@ -22,8 +28,81 @@
   let hostReady = false;
 
   function roleOf(node) {
-    return node?.getAttribute?.("data-message-author-role") ||
-      node?.dataset?.messageAuthorRole || "";
+    if (!node) return "";
+    const legacyRole = node.getAttribute?.("data-message-author-role") ||
+      node.dataset?.messageAuthorRole;
+    if (legacyRole === "user" || legacyRole === "assistant") return legacyRole;
+
+    const explicitRole = node.getAttribute?.("data-conversation-role") ||
+      node.dataset?.conversationRole;
+    if (explicitRole === "user" || explicitRole === "assistant") return explicitRole;
+
+    const userBubble = node.getAttribute?.("data-user-message-bubble") ||
+      node.dataset?.userMessageBubble;
+    if (userBubble === "true") return "user";
+
+    const unitKey = node.getAttribute?.("data-chatgpt-search-unit-key") ||
+      node.getAttribute?.("data-content-search-unit-key") ||
+      node.dataset?.chatgptSearchUnitKey ||
+      node.dataset?.contentSearchUnitKey || "";
+    const unitRole = String(unitKey).match(/:(user|assistant)$/i)?.[1]?.toLowerCase();
+    if (unitRole) return unitRole;
+
+    const markdownStyle = node.getAttribute?.("data-markdown-text-style") ||
+      node.dataset?.markdownTextStyle;
+    return markdownStyle === "assistant-message" ? "assistant" : "";
+  }
+
+  function getMessageNodes() {
+    const nodes = new Set();
+    const add = node => {
+      const role = roleOf(node);
+      if (role === "user" || role === "assistant") nodes.add(node);
+    };
+    const query = selector => Array.from(document.querySelectorAll(selector) || []);
+
+    for (const node of query(legacyMessageSelector)) add(node);
+
+    const userBubbles = query(modernUserBubbleSelector);
+    const userBubbleSet = new Set(userBubbles);
+    for (const node of userBubbles) add(node);
+
+    // Prefer the rendered user bubble over its enclosing search-unit wrapper.
+    // Keep the unit as a fallback for variants that expose no user bubble.
+    for (const node of query(modernUserUnitSelector)) {
+      if (roleOf(node) !== "user") continue;
+      if (userBubbleSet.has(node) || node.matches?.(modernUserBubbleSelector) ||
+          node.querySelector?.(modernUserBubbleSelector))
+        continue;
+      add(node);
+    }
+
+    const assistantUnits = query(modernAssistantUnitSelector);
+    const assistantUnitSet = new Set(assistantUnits);
+    for (const node of assistantUnits) add(node);
+
+    // Some layouts expose an assistant markdown body without its search unit.
+    for (const node of query(modernAssistantBodySelector)) {
+      let ancestor = node.parentElement;
+      let coveredByUnit = assistantUnitSet.has(node);
+      while (!coveredByUnit && ancestor) {
+        if (assistantUnitSet.has(ancestor) ||
+            ancestor.matches?.(modernAssistantUnitSelector)) {
+          coveredByUnit = true;
+          break;
+        }
+        ancestor = ancestor.parentElement;
+      }
+      if (!coveredByUnit) add(node);
+    }
+
+    return Array.from(nodes).sort((left, right) => {
+      const relation = left.compareDocumentPosition?.(right);
+      if (typeof relation !== "number") return 0;
+      if (relation & 4) return -1;
+      if (relation & 2) return 1;
+      return 0;
+    });
   }
 
   function normalizeText(value) {
@@ -64,7 +143,10 @@
   }
 
   function findComposer() {
-    return document.querySelector('[contenteditable="true"][data-testid="prompt-textarea"]') ||
+    return document.querySelector("#prompt-textarea") ||
+      document.querySelector('[data-testid="prompt-textarea"]') ||
+      document.querySelector('[data-testid="composer-text-input"]') ||
+      document.querySelector('[contenteditable="true"][data-testid="prompt-textarea"]') ||
       document.querySelector('[contenteditable="true"][role="textbox"]') ||
       document.querySelector('[contenteditable="true"]') ||
       document.querySelector("textarea");
@@ -79,17 +161,49 @@
 
   function isSendButton(button) {
     if (!button) return false;
-    if (button.getAttribute?.("data-testid") === "send-button") return true;
+    const testId = button.getAttribute?.("data-testid") || "";
+    const id = button.getAttribute?.("id") || "";
+    if (/^(?:send-button|composer-submit-button)$/i.test(testId) ||
+        id === "composer-submit-button")
+      return true;
+
     return [
       button.getAttribute?.("aria-label"),
       button.getAttribute?.("title")
-    ].some(value => typeof value === "string" && /^send(?:\s+message)?$/i.test(value.trim()));
+    ].some(value => typeof value === "string" &&
+      /^(?:send|send message|send prompt)$/i.test(value.trim()));
+  }
+
+  function isUnavailableControl(button) {
+    return !!(button?.disabled ||
+      button?.getAttribute?.("aria-disabled") === "true");
   }
 
   function findSendButton() {
-    const primary = document.querySelector('[data-testid="send-button"]');
-    if (primary) return primary;
-    return Array.from(document.querySelectorAll("button")).find(isSendButton) || null;
+    const selectors = [
+      "#composer-submit-button",
+      '[data-testid="send-button"]',
+      '[data-testid="composer-submit-button"]',
+      'button[aria-label="Send prompt"]',
+      'button[aria-label="Send message"]',
+      'button[aria-label="Send"]',
+      '[role="button"][aria-label="Send prompt"]',
+      '[role="button"][aria-label="Send message"]',
+      '[role="button"][aria-label="Send"]'
+    ];
+    for (const selector of selectors) {
+      const candidate = document.querySelector(selector);
+      if (isSendButton(candidate) && !isUnavailableControl(candidate))
+        return candidate;
+    }
+
+    // Prefer a submit control within the same form as the editor.
+    const composer = findComposer();
+    const form = composer?.closest?.('form, [role="form"]');
+    const candidates = form?.querySelectorAll?.('button, [role="button"], input[type="submit"]') ||
+      document.querySelectorAll('button, [role="button"], input[type="submit"]');
+    return Array.from(candidates || []).find(candidate =>
+      isSendButton(candidate) && !isUnavailableControl(candidate)) || null;
   }
 
   if (window.__EMPTY1_TEST_MODE__)
@@ -110,7 +224,7 @@
       return;
 
     const assistantNodesAtSend = new Set(
-      Array.from(document.querySelectorAll(messageSelector)).filter(node => roleOf(node) === "assistant"));
+      getMessageNodes().filter(node => roleOf(node) === "assistant"));
     pendingSubmissions.push({ text, href: new URL(location.href).pathname, time: now, source, assistantNodesAtSend });
     while (pendingSubmissions.length > 5) pendingSubmissions.shift();
     setStatus("ChatGPT send action detected. Matching the new user message…");
@@ -123,8 +237,9 @@
   }
 
   function onDocumentClick(event) {
-    const button = event.target?.closest?.("button");
-    if (!button || button.disabled) return;
+    const button = event.target?.closest?.('button, [role="button"]') ||
+      event.target?.closest?.("button");
+    if (!button || isUnavailableControl(button)) return;
     if (isSendButton(button))
       armSubmission("send-button");
   }
@@ -316,7 +431,7 @@
       const previousPath = activeConversation;
       const nextPath = currentPath;
       const newConversationWasCreated = isNewConversationRouteTransition(previousPath, nextPath);
-      const routeMessages = Array.from(document.querySelectorAll(messageSelector));
+      const routeMessages = getMessageNodes();
       if (newConversationWasCreated) {
         // ChatGPT assigns a conversation ID after accepting the first submitted message.
         for (const submission of pendingSubmissions) submission.href = currentPath;
@@ -387,7 +502,7 @@
       }
     }
 
-    const messages = Array.from(document.querySelectorAll(messageSelector));
+    const messages = getMessageNodes();
     const users = messages.filter(node => roleOf(node) === "user");
     const unseenUsers = users.filter(node => !knownUsers.has(node));
     const now = Date.now();
@@ -752,7 +867,7 @@
         }
 
         const previousUserNodes = new Set(
-          document.querySelectorAll('[data-message-author-role="user"]'));
+          getMessageNodes().filter(node => roleOf(node) === "user"));
         sendButton.click();
 
         const confirmDeadline = Date.now() + 15000;
@@ -761,7 +876,7 @@
             finish("Conversation changed after Send was clicked. Delivery could not be confirmed.", true, false);
             return;
           }
-          const users = Array.from(document.querySelectorAll('[data-message-author-role="user"]'));
+          const users = getMessageNodes().filter(node => roleOf(node) === "user");
           const resultWasInserted = users.some(node =>
             !previousUserNodes.has(node) &&
             (node.innerText || node.textContent || "").includes("[EMPTY1 TOOL RESULT]"));
@@ -785,7 +900,7 @@
 
   // Baseline whatever the page initially contains. New DOM nodes alone never
   // authorize a request: the user must also have submitted the matching prompt.
-  for (const node of document.querySelectorAll(messageSelector)) {
+  for (const node of getMessageNodes()) {
     const role = roleOf(node);
     if (role === "user") knownUsers.add(node);
     if (role === "assistant") baselineAssistants.add(node);

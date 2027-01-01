@@ -7,6 +7,7 @@ on:
       - "src/LocalReader/**"
       - "Extension/**"
       - "README.md"
+      - "GPT-INSTRUCTIONS.md"
       - ".github/workflows/package-local-reader.yml"
   workflow_dispatch:
 
@@ -52,6 +53,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "content.js behavior tests failed" }
           node Extension/test-result.js
           if ($LASTEXITCODE -ne 0) { throw "content.js result-delivery tests failed" }
+          node Extension/test-modern-dom.js
+          if ($LASTEXITCODE -ne 0) { throw "modern ChatGPT DOM tests failed" }
           node Extension/test-background.js
           if ($LASTEXITCODE -ne 0) { throw "background native-messaging tests failed" }
           $manifest = Get-Content Extension/manifest.json -Raw | ConvertFrom-Json
@@ -75,6 +78,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
           Copy-Item Extension/* $package/Extension/ -Recurse -Force
           Copy-Item README.md $package/README.txt
+          Copy-Item GPT-INSTRUCTIONS.md $package/GPT-INSTRUCTIONS.txt
           $large = Get-ChildItem $package -File -Recurse | Where-Object { $_.Length -gt 95MB }
           if ($large) { throw "One or more packaged files exceed the GitHub repository file-size safety limit: $($large.FullName -join ', ')" }
 

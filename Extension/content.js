@@ -83,7 +83,7 @@
     return [
       button.getAttribute?.("aria-label"),
       button.getAttribute?.("title")
-    ].some(value => typeof value === "string" && /^send(?:\s|$)/i.test(value.trim()));
+    ].some(value => typeof value === "string" && /^send(?:\s+message)?$/i.test(value.trim()));
   }
 
   function findSendButton() {

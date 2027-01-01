@@ -3206,9 +3206,8 @@ internal static class DevelopmentToolsSelfTest
             File.WriteAllText(sharedStatePath, "old-state");
             using (ProcessSupervisor.OpenSharedRead(sharedStatePath))
             {
-                string replacementPath = sharedStatePath + ".replacement";
-                File.WriteAllText(replacementPath, "new-state");
-                File.Move(replacementPath, sharedStatePath, true);
+                File.Delete(sharedStatePath);
+                File.WriteAllText(sharedStatePath, "new-state");
             }
             if (ProcessSupervisor.ReadSharedText(sharedStatePath) != "new-state") return 111;
 

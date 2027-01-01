@@ -45,6 +45,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Chromium background.js syntax check failed" }
           node --check Extension/chromium/content.js
           if ($LASTEXITCODE -ne 0) { throw "Chromium content.js syntax check failed" }
+          $firefoxContentHash = (Get-FileHash Extension/content.js -Algorithm SHA256).Hash
+          $chromiumContentHash = (Get-FileHash Extension/chromium/content.js -Algorithm SHA256).Hash
+          if ($firefoxContentHash -ne $chromiumContentHash) { throw "Firefox and Chromium content scripts are out of sync" }
           node Extension/test-content.js
           if ($LASTEXITCODE -ne 0) { throw "content.js behavior tests failed" }
           node Extension/test-result.js
@@ -53,6 +56,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "background native-messaging tests failed" }
           $manifest = Get-Content Extension/manifest.json -Raw | ConvertFrom-Json
           if ($manifest.manifest_version -ne 3) { throw "Unexpected Firefox extension manifest version" }
+          if ($manifest.version -ne $chromium.version) { throw "Firefox and Chromium extension versions differ" }
           if ($manifest.browser_specific_settings.gecko.id -ne "empty1-local-access@mozilla.org") { throw "Firefox add-on ID is missing or incorrect" }
           if ($manifest.background.scripts -notcontains "background.js") { throw "Firefox background script is missing" }
           if ($manifest.background.service_worker) { throw "Firefox manifest must not use Chromium service_worker configuration" }

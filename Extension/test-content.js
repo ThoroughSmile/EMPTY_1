@@ -106,6 +106,9 @@ assert.equal(window.__EMPTY1_TEST_IS_SEND_BUTTON__(resendButton),false,
 assert.equal(window.__EMPTY1_TEST_IS_SEND_BUTTON__({
   getAttribute(name){return name==="aria-label" ? "Send message" : null;}
 }),true,"Accessible Send labels must remain supported.");
+assert.equal(window.__EMPTY1_TEST_IS_SEND_BUTTON__({
+  getAttribute(name){return name==="aria-label" ? "Send feedback" : null;}
+}),false,"A button whose label only starts with Send must not be mistaken for the composer Send action.");
 
 // A genuine click on ChatGPT Send is paired with the new user message content.
 composer.innerText="Read the requested file";

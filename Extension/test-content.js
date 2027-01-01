@@ -182,7 +182,7 @@ intervals[0]();
 const writeCommand = {
   action:"write",
   path:"D:\\AI\\[model] output.txt",
-  content:"literal close ]] plus {nested object} and escaped quote: \\"ok\\\""
+  content:'literal close ]] plus {nested object} and quotes: "ok"'
 };
 const writeAssistant = message("assistant","");
 messages.push(writeAssistant);

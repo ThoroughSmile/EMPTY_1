@@ -78,11 +78,13 @@
       }) || null;
   }
 
-  function armSubmission(source, allowEmpty = false) {
+  function armSubmission(source) {
     const composer = findComposer();
     if (!composer) return;
     const text = normalizeText(composerText(composer));
-    if (!text && !allowEmpty) return;
+    // A blank Send click is not proof of a newly submitted prompt. Allowing an
+    // empty pending submission could accidentally authorize lazy-loaded history.
+    if (!text) return;
 
     const now = Date.now();
     const conversation = new URL(location.href).pathname;
@@ -110,7 +112,7 @@
       button.getAttribute?.("data-testid")
     ].filter(Boolean).join(" ").toLowerCase();
     if (description.includes("send"))
-      armSubmission("send-button", true);
+      armSubmission("send-button");
   }
 
   function onDocumentKeyDown(event) {
@@ -124,7 +126,7 @@
   function onDocumentSubmit(event) {
     const composer = findComposer();
     if (composer && (event.target === composer || event.target?.contains?.(composer)))
-      armSubmission("form-submit", true);
+      armSubmission("form-submit");
   }
 
   function checkHost() {

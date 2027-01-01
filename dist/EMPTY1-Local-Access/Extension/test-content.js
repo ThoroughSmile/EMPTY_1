@@ -106,18 +106,33 @@ assert.equal(window.__EMPTY1_TEST_PENDING__().length,0,"Matched user turn must c
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"New assistant placeholder after a matched submission must be scanned");
 assert.equal(sent.find(x=>x.type==="EMPTY1_TOOL").command.path,"D:\\AI\\model_playground\\bot.py.txt");
 
+// Regression: in an existing chat, the previous active user turn must not
+// authorize a new assistant placeholder while the next Send is still unmatched.
+composer.innerText="Read the next file";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+const nextTurnPlaceholder = message("assistant",'[[EMPTY1_READ D:\\\\AI\\\\next-turn-placeholder.txt]]');
+messages.push(nextTurnPlaceholder);
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,
+  "A previous active turn must not run commands from an unpaired next-turn placeholder");
+messages.splice(messages.indexOf(nextTurnPlaceholder),0,message("user","Read the next file"));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2,
+  "The next-turn placeholder must execute once its new user bubble is matched");
+
 // A later same-text user message without a matching send event must not reuse the prior active turn.
 messages.push(message("user","Read the requested file"));
 messages.push(message("assistant",'[[EMPTY1_READ D:\\unsent-duplicate.txt]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2,
   "Duplicate click events must not leave stale pending submissions");
 
 // Older history inserted above the active turn must not run.
 messages.splice(0,0,message("user","Older lazy-loaded user"));
 messages.splice(1,0,message("assistant",'[[EMPTY1_READ D:\\old\\lazy.txt]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"Older lazy-loaded history must never execute");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2,"Older lazy-loaded history must never execute");
 
 // A second turn submitted with Enter must also match by composer text.
 composer.innerText="Read the latest log";
@@ -128,8 +143,8 @@ context.location.href="https://chatgpt.com/c/test?model=changed";
 messages.push(message("user","Read the latest log"));
 messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2);
-const second=sent.filter(x=>x.type==="EMPTY1_TOOL")[1].command;
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3);
+const second=sent.filter(x=>x.type==="EMPTY1_TOOL")[2].command;
 assert.equal(second.path,"D:\\AI\\logs\\latest.log");
 assert.equal(second.startLine,20);
 assert.equal(second.endLine,40);
@@ -147,7 +162,7 @@ context.location.href="https://chatgpt.com/c/new-conversation";
 intervals[0]();
 messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\new-thread.txt]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3,
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4,
   "A matched first user turn must survive ChatGPT assigning a conversation URL");
 
 // It must also handle routing before the first user node is inserted.
@@ -165,7 +180,7 @@ intervals[0](); // Both new message nodes arrive with the route transition.
 batchedAssistant.innerText='[[EMPTY1_READ D:\\AI\\another-thread.txt]]';
 batchedAssistant.textContent=batchedAssistant.innerText;
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4,
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,5,
   "A pending first prompt and its assistant placeholder must be recognized in the same route-change batch");
 
 // Regression: the response placeholder may be inserted before the user
@@ -179,11 +194,11 @@ listeners.click[0]({target:sendButton});
 const earlyPlaceholder = message("assistant",'[[EMPTY1_READ D:\\\\AI\\\\early-placeholder.txt]]');
 messages.push(earlyPlaceholder);
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4,
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,5,
   "An assistant placeholder must not execute before the submitted user is matched");
 messages.splice(messages.indexOf(earlyPlaceholder),0,message("user","Read after placeholder insertion"));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,5,
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,6,
   "An assistant placeholder inserted before its user bubble must remain eligible after the user is matched");
 
 // Regression: the same ordering can occur on the first turn when ChatGPT
@@ -199,7 +214,7 @@ const firstTurnUser = message("user","File attachment: context.txt");
 const firstTurnAssistant = message("assistant",'[[EMPTY1_READ D:\\\\AI\\\\first-turn-placeholder.txt]]');
 messages.push(firstTurnUser,firstTurnAssistant);
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,6,
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,7,
   "A decorated first-turn user bubble and assistant placeholder must be matched before the route transition baselines assistants");
 
 // When ChatGPT's rendered user bubble differs from the editor text, a real
@@ -214,7 +229,7 @@ messages.push(message("user","Read this local file (attachment: notes.txt)"));
 const fallbackAssistant = message("assistant",'[[EMPTY1_READ D:\\\\AI\\\\fallback-match.txt]]');
 messages.push(fallbackAssistant);
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,7,
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,8,
   "A recent real Send event must match the newest user bubble when ChatGPT decorates its rendered text.");
 
 // Assistant content without a newly submitted user message is ignored.
@@ -223,7 +238,7 @@ context.location.href="https://chatgpt.com/c/another-conversation";
 intervals[0]();
 messages.push(message("assistant",'[[EMPTY1_TOOL {"action":"read","path":"D:\\\\fallback.txt"}]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,7);
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,8);
 
 // A JSON string may contain the marker terminator and nested braces.
 messages.length=0;
@@ -245,8 +260,8 @@ intervals[0]();
 writeAssistant.innerText="[[EMPTY1_TOOL " + JSON.stringify(writeCommand) + "]]";
 writeAssistant.textContent=writeAssistant.innerText;
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,8);
-const extractedWrite = sent.filter(x=>x.type==="EMPTY1_TOOL")[7].command;
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,9);
+const extractedWrite = sent.filter(x=>x.type==="EMPTY1_TOOL")[8].command;
 assert.equal(extractedWrite.path,writeCommand.path);
 assert.equal(extractedWrite.content,writeCommand.content);
 
@@ -261,8 +276,8 @@ messages.push(message("user","Read bracket path"));
 intervals[0]();
 messages.push(message("assistant","[[EMPTY1_READ D:\\AI\\[model].txt]]"));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,9);
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL")[8].command.path,"D:\\AI\\[model].txt");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,10);
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL")[9].command.path,"D:\\AI\\[model].txt");
 
 // Multiple markers in one assistant message must be forwarded in order, not
 // raced against the same ChatGPT composer.
@@ -280,16 +295,16 @@ const queuedAssistant = message("assistant",
 messages.push(queuedAssistant);
 intervals[0]();
 const forwarded = sent.filter(x=>x.type==="EMPTY1_TOOL");
-assert.equal(forwarded.length,11);
-assert.equal(forwarded[9].command.path,"D:\\first.txt");
-assert.equal(forwarded[10].command.path,"D:\\second.txt");
+assert.equal(forwarded.length,12);
+assert.equal(forwarded[10].command.path,"D:\\first.txt");
+assert.equal(forwarded[11].command.path,"D:\\second.txt");
 
 // React may replace the assistant message node while retaining the same marker.
 // The same operation must not execute twice during one submitted user turn.
 const rerenderedAssistant = message("assistant", queuedAssistant.innerText);
 messages.push(rerenderedAssistant);
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,11,
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,12,
   "Replacing an assistant DOM node must not execute the same command twice.");
 
 console.log("EMPTY1 submission matching, route, JSON-boundary, queued command, and rerender deduplication tests passed.");

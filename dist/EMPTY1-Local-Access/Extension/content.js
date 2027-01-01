@@ -104,7 +104,9 @@
       submission.text === text && submission.href === conversation && now - submission.time < 1500))
       return;
 
-    pendingSubmissions.push({ text, href: new URL(location.href).pathname, time: now, source });
+    const assistantNodesAtSend = new Set(
+      Array.from(document.querySelectorAll(messageSelector)).filter(node => roleOf(node) === "assistant"));
+    pendingSubmissions.push({ text, href: new URL(location.href).pathname, time: now, source, assistantNodesAtSend });
     while (pendingSubmissions.length > 5) pendingSubmissions.shift();
     setStatus("ChatGPT send action detected. Matching the new user message…");
   }
@@ -331,7 +333,8 @@
               text: activeUserText,
               href: currentPath,
               time: Date.now(),
-              source: "route-transition"
+              source: "route-transition",
+              assistantNodesAtSend: new Set(routeMessages.filter(node => roleOf(node) === "assistant"))
             });
             activeUser = null;
             activeUserText = "";
@@ -403,6 +406,7 @@
     }
 
     if (matchedUser) {
+      const matchedSubmissionDetails = pendingSubmissions[matchedSubmission];
       pendingSubmissions.splice(matchedSubmission, 1);
       for (const node of unseenUsers) knownUsers.add(node);
       activeUser = matchedUser;
@@ -411,7 +415,9 @@
       overflowQueuedForTurn = false;
       const activeIndex = messages.indexOf(activeUser);
       for (let i = 0; i < activeIndex; i++) {
-        if (roleOf(messages[i]) === "assistant") baselineAssistants.add(messages[i]);
+        if (roleOf(messages[i]) === "assistant" &&
+            matchedSubmissionDetails?.assistantNodesAtSend?.has(messages[i]))
+          baselineAssistants.add(messages[i]);
       }
       setStatus("New submitted user message confirmed. Watching its assistant response…");
     } else if (pendingSubmissions.length) {
@@ -437,6 +443,11 @@
         }
       }
     }
+
+    // The previous turn can remain active while ChatGPT renders the next
+    // assistant placeholder before adding the new user bubble. Never scan for
+    // commands until that real Send event has been paired with its user node.
+    if (pendingSubmissions.length > 0) return;
 
     if (!activeUser) {
       // Do not mark newly appearing assistant nodes as old history while a

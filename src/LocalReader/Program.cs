@@ -95,11 +95,23 @@ internal sealed class SetupForm : Form
 
     private void Install()
     {
+        string? newHome = null;
+        string? stagingHome = null;
+        string? backupHome = null;
+        string? previousHome = null;
+        Dictionary<string, string?>? previousRegistrations = null;
+        bool backupCreated = false;
+        bool stagingPromoted = false;
+        bool homeSettingWriteAttempted = false;
+        bool installationCommitted = false;
+
         try
         {
             var sourceExe = Environment.ProcessPath;
+            var sourceRuntimeDirectory = Path.GetDirectoryName(sourceExe ?? "");
             var sourceExtension = Path.Combine(AppContext.BaseDirectory, "Extension");
-            if (string.IsNullOrWhiteSpace(sourceExe) || !File.Exists(sourceExe) || !Directory.Exists(sourceExtension))
+            if (string.IsNullOrWhiteSpace(sourceExe) || !File.Exists(sourceExe) ||
+                string.IsNullOrWhiteSpace(sourceRuntimeDirectory) || !Directory.Exists(sourceExtension))
                 throw new InvalidOperationException("Extract the complete ZIP and run EMPTY1.Reader.exe from its folder.");
 
             using var picker = new FolderBrowserDialog
@@ -109,7 +121,7 @@ internal sealed class SetupForm : Form
                 ShowNewFolderButton = true
             };
 
-            var previousHome = LoadStoredHome();
+            previousHome = LoadStoredHome();
             var previousParent = string.IsNullOrWhiteSpace(previousHome) ? null : Directory.GetParent(previousHome)?.FullName;
             if (!string.IsNullOrWhiteSpace(previousParent) && Directory.Exists(previousParent))
                 picker.SelectedPath = previousParent;
@@ -117,33 +129,119 @@ internal sealed class SetupForm : Form
             if (picker.ShowDialog(this) != DialogResult.OK)
                 return;
 
-            var newHome = Path.Combine(picker.SelectedPath, "EMPTY1-LocalAccess");
+            newHome = Path.GetFullPath(Path.Combine(picker.SelectedPath, "EMPTY1-LocalAccess"));
             bool sameAsPrevious = PathsEqual(newHome, previousHome);
             if (Directory.Exists(newHome) && !sameAsPrevious && Directory.EnumerateFileSystemEntries(newHome).Any())
                 throw new InvalidOperationException("The EMPTY1-LocalAccess folder already exists and is not the installation location saved by this program. Choose another parent folder so existing files are not overwritten.");
 
-            Directory.CreateDirectory(newHome);
             var runtimeDirectory = Path.Combine(newHome, "Runtime");
             if (Directory.Exists(runtimeDirectory) && !sameAsPrevious && Directory.EnumerateFileSystemEntries(runtimeDirectory).Any())
                 throw new InvalidOperationException("The Runtime folder already exists and is not part of the saved EMPTY1 installation. Choose another parent folder so existing files are not overwritten.");
 
-            PrepareInstallFiles(sourceExe, Path.GetDirectoryName(sourceExe)!, sourceExtension, newHome, Register);
+            string parentDirectory = Path.GetDirectoryName(newHome)
+                ?? throw new InvalidOperationException("The selected install folder has no parent directory.");
+            string installSuffix = Guid.NewGuid().ToString("N");
+            stagingHome = Path.Combine(parentDirectory, ".EMPTY1-LocalAccess.installing-" + installSuffix);
+            backupHome = Path.Combine(parentDirectory, ".EMPTY1-LocalAccess.backup-" + installSuffix);
 
+            previousRegistrations = CaptureNativeHostRegistrations();
+            var stagedRegistrations = new List<(string Key, string Manifest)>();
+            string finalHostExecutable = Path.Combine(newHome, "Runtime", Path.GetFileName(sourceExe));
+
+            // Build a complete replacement beside the target. The native-host
+            // manifests already contain the final executable path, but no
+            // browser registry entries are changed while files are being staged.
+            PrepareInstallFiles(
+                sourceExe,
+                sourceRuntimeDirectory,
+                sourceExtension,
+                stagingHome,
+                (key, manifest) => stagedRegistrations.Add((key, manifest)),
+                finalHostExecutable);
+
+            if (Directory.Exists(newHome))
+            {
+                Directory.Move(newHome, backupHome);
+                backupCreated = true;
+            }
+
+            Directory.Move(stagingHome, newHome);
+            stagingPromoted = true;
+
+            foreach (var registration in stagedRegistrations)
+            {
+                string relativeManifest = Path.GetRelativePath(stagingHome, registration.Manifest);
+                string finalManifest = Path.Combine(newHome, relativeManifest);
+                Register(registration.Key, finalManifest);
+            }
+
+            homeSettingWriteAttempted = true;
             SaveStoredHome(newHome);
-            if (!string.IsNullOrWhiteSpace(previousHome) && !PathsEqual(previousHome, newHome))
-                RemoveOwnedFiles(previousHome);
-
+            installationCommitted = true;
             Home = newHome;
+
+            var cleanupWarnings = new List<string>();
+            if (backupCreated && Directory.Exists(backupHome))
+            {
+                try { Directory.Delete(backupHome, true); }
+                catch (Exception ex) { cleanupWarnings.Add("The previous files at the selected install location could not be removed: " + ex.Message); }
+            }
+
+            if (!string.IsNullOrWhiteSpace(previousHome) && !PathsEqual(previousHome, newHome))
+            {
+                try { RemoveOwnedFiles(previousHome); }
+                catch (Exception ex) { cleanupWarnings.Add("The previous EMPTY1 installation could not be fully removed: " + ex.Message); }
+            }
+
             status.Text = "Installed at: " + Home;
             OpenExtensionFolder();
-            MessageBox.Show(this,
-                "EMPTY1 is installed at:\n\n" + Home +
-                "\n\nFile Explorer has opened the Extension folder. In Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on and select manifest.json from that folder. Firefox temporary add-ons must be reloaded after Firefox restarts.",
-                "EMPTY1 installed", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            string message = "EMPTY1 is installed at:\n\n" + Home +
+                "\n\nFile Explorer has opened the Extension folder. In Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on and select manifest.json from that folder. Firefox temporary add-ons must be reloaded after Firefox restarts.";
+            if (cleanupWarnings.Count > 0)
+                message += "\n\nInstallation succeeded, but cleanup needs attention:\n• " + string.Join("\n• ", cleanupWarnings);
+            MessageBox.Show(this, message, "EMPTY1 installed", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, ex.Message, "EMPTY1 setup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            var rollbackErrors = new List<string>();
+            if (!installationCommitted)
+            {
+                if (previousRegistrations is not null)
+                {
+                    try { RestoreNativeHostRegistrations(previousRegistrations); }
+                    catch (Exception rollbackEx) { rollbackErrors.Add("Could not fully restore the browser registrations: " + rollbackEx.Message); }
+                }
+
+                if (homeSettingWriteAttempted)
+                {
+                    try { RestoreStoredHome(previousHome); }
+                    catch (Exception rollbackEx) { rollbackErrors.Add("Could not restore the saved installation location: " + rollbackEx.Message); }
+                }
+
+                if (stagingPromoted && newHome is not null && Directory.Exists(newHome))
+                {
+                    try { Directory.Delete(newHome, true); }
+                    catch (Exception rollbackEx) { rollbackErrors.Add("Could not remove the incomplete replacement: " + rollbackEx.Message); }
+                }
+
+                if (backupCreated && backupHome is not null && Directory.Exists(backupHome) &&
+                    newHome is not null && !Directory.Exists(newHome))
+                {
+                    try { Directory.Move(backupHome, newHome); }
+                    catch (Exception rollbackEx) { rollbackErrors.Add("Could not restore the previous installation folder: " + rollbackEx.Message); }
+                }
+
+                if (stagingHome is not null && Directory.Exists(stagingHome))
+                {
+                    try { Directory.Delete(stagingHome, true); }
+                    catch (Exception rollbackEx) { rollbackErrors.Add("Could not remove the temporary staging folder: " + rollbackEx.Message); }
+                }
+            }
+
+            string details = ex.Message;
+            if (rollbackErrors.Count > 0)
+                details += "\n\nRollback warnings:\n• " + string.Join("\n• ", rollbackErrors);
+            MessageBox.Show(this, details, "EMPTY1 setup error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -217,6 +315,45 @@ internal sealed class SetupForm : Form
         key.SetValue("", manifestPath, RegistryValueKind.String);
     }
 
+    private static readonly string[] NativeHostRegistrationKeys =
+    {
+        @"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader",
+        @"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader",
+        @"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader"
+    };
+
+    private static Dictionary<string, string?> CaptureNativeHostRegistrations()
+    {
+        var result = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (string keyPath in NativeHostRegistrationKeys)
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(keyPath, false);
+            result[keyPath] = key?.GetValue("") as string;
+        }
+        return result;
+    }
+
+    private static void RestoreNativeHostRegistrations(Dictionary<string, string?> snapshot)
+    {
+        foreach (var pair in snapshot)
+        {
+            if (string.IsNullOrWhiteSpace(pair.Value))
+                Registry.CurrentUser.DeleteSubKeyTree(pair.Key, false);
+            else
+                Register(pair.Key, pair.Value);
+        }
+    }
+
+    private static void RestoreStoredHome(string? previousHome)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(SettingsKey, true)
+            ?? throw new InvalidOperationException("Could not restore the previous install location.");
+        if (string.IsNullOrWhiteSpace(previousHome))
+            key.DeleteValue("InstallDirectory", false);
+        else
+            key.SetValue("InstallDirectory", previousHome, RegistryValueKind.String);
+    }
+
     internal static bool IsOwnedRegistrationPath(string? registeredManifest, string expectedManifest)
     {
         if (string.IsNullOrWhiteSpace(registeredManifest) || string.IsNullOrWhiteSpace(expectedManifest))
@@ -253,7 +390,8 @@ internal sealed class SetupForm : Form
         string sourceRuntimeDirectory,
         string sourceExtension,
         string newHome,
-        Action<string, string> registerHost)
+        Action<string, string> registerHost,
+        string? hostExecutablePath = null)
     {
         if (string.IsNullOrWhiteSpace(sourceExe) || !File.Exists(sourceExe))
             throw new FileNotFoundException("The EMPTY1 source executable is missing.", sourceExe);
@@ -271,6 +409,9 @@ internal sealed class SetupForm : Form
         var installedExe = Path.Combine(runtimeDirectory, Path.GetFileName(sourceExe));
         if (!File.Exists(installedExe))
             throw new FileNotFoundException("The runtime copy does not contain EMPTY1.Reader.exe.", installedExe);
+        string nativeHostExecutable = string.IsNullOrWhiteSpace(hostExecutablePath)
+            ? installedExe
+            : Path.GetFullPath(hostExecutablePath);
 
         var newExtensionPath = Path.Combine(newHome, "Extension");
         if (!PathsEqual(sourceExtension, newExtensionPath))
@@ -282,7 +423,7 @@ internal sealed class SetupForm : Form
         {
             name = "com.empty1.localreader",
             description = "EMPTY1 local development tools",
-            path = installedExe,
+            path = nativeHostExecutable,
             type = "stdio",
             allowed_origins = new[] { "chrome-extension://" + chromiumExtensionId + "/" }
         };
@@ -297,7 +438,7 @@ internal sealed class SetupForm : Form
         {
             name = "com.empty1.localreader",
             description = "EMPTY1 local development tools",
-            path = installedExe,
+            path = nativeHostExecutable,
             type = "stdio",
             allowed_extensions = new[] { "empty1-local-access@mozilla.org" }
         };

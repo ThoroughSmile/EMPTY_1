@@ -156,9 +156,12 @@ function runScenario(unitAttribute, includeUserBubble) {
   generating = false;
   flushTimers();
 
-  const returned = messages.find(node =>
-    node.getAttribute("data-user-message-bubble") === "true" &&
-    (node.innerText || node.textContent).includes("[EMPTY1 TOOL RESULT]"));
+  const returned = messages.find(node => {
+    const userBubble = node.getAttribute("data-user-message-bubble") === "true";
+    const userUnit = node.getAttribute(unitAttribute)?.endsWith(":user");
+    return (userBubble || userUnit) &&
+      (node.innerText || node.textContent).includes("[EMPTY1 TOOL RESULT]");
+  });
   assert.ok(returned, "The native result must be sent and confirmed using the modern user bubble.");
   assert.ok((returned.innerText || returned.textContent).includes("modern-layout native result"),
     "The modern user message must contain the actual response returned by the local host.");

@@ -131,6 +131,10 @@ internal sealed class SetupForm : Form
 
             newHome = Path.GetFullPath(Path.Combine(picker.SelectedPath, "EMPTY1-LocalAccess"));
             bool sameAsPrevious = PathsEqual(newHome, previousHome);
+            if (!sameAsPrevious && !string.IsNullOrWhiteSpace(previousHome) &&
+                InstallPathsOverlap(newHome, previousHome))
+                throw new InvalidOperationException("Choose an install location separate from the existing EMPTY1 installation. The new install cannot be nested inside the old installation or one of its folders.");
+
             if (Directory.Exists(newHome) && !sameAsPrevious && Directory.EnumerateFileSystemEntries(newHome).Any())
                 throw new InvalidOperationException("The EMPTY1-LocalAccess folder already exists and is not the installation location saved by this program. Choose another parent folder so existing files are not overwritten.");
 
@@ -307,6 +311,9 @@ internal sealed class SetupForm : Form
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(second)),
             StringComparison.OrdinalIgnoreCase);
     }
+
+    internal static bool InstallPathsOverlap(string first, string second) =>
+        WorkspacePolicy.IsWithin(first, second) || WorkspacePolicy.IsWithin(second, first);
 
     private static void Register(string keyPath, string manifestPath)
     {
@@ -692,14 +699,23 @@ internal sealed class SetupForm : Form
 
     internal static void CopyDirectory(string source, string target)
     {
+        if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("EMPTY1 does not follow symbolic links or junctions while copying directories.");
+
         Directory.CreateDirectory(target);
-        foreach (var file in Directory.GetFiles(source))
+        var enumeration = new EnumerationOptions
+        {
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+            ReturnSpecialDirectories = false
+        };
+        foreach (var file in Directory.EnumerateFiles(source, "*", enumeration))
         {
             if (WorkspacePolicy.IsWithin(file, target))
                 continue;
             File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
         }
-        foreach (var directory in Directory.GetDirectories(source))
+        foreach (var directory in Directory.EnumerateDirectories(source, "*", enumeration))
         {
             // Recurse through source ancestors of the destination. Skip only
             // the destination itself and paths already inside its subtree.
@@ -722,15 +738,23 @@ internal static class RuntimeDeployment
     {
         if (!Directory.Exists(sourceDirectory))
             throw new DirectoryNotFoundException("The application runtime folder is missing: " + sourceDirectory);
+        if ((File.GetAttributes(sourceDirectory) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("EMPTY1 does not follow symbolic links or junctions while deploying its runtime.");
         Directory.CreateDirectory(destinationDirectory);
-        foreach (var sourceFile in Directory.GetFiles(sourceDirectory))
+        var enumeration = new EnumerationOptions
+        {
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+            ReturnSpecialDirectories = false
+        };
+        foreach (var sourceFile in Directory.EnumerateFiles(sourceDirectory, "*", enumeration))
         {
             var targetFile = Path.Combine(destinationDirectory, Path.GetFileName(sourceFile));
             if (!string.Equals(Path.GetFullPath(sourceFile), Path.GetFullPath(targetFile), StringComparison.OrdinalIgnoreCase))
                 File.Copy(sourceFile, targetFile, true);
         }
 
-        foreach (var sourceSubdirectory in Directory.GetDirectories(sourceDirectory))
+        foreach (var sourceSubdirectory in Directory.EnumerateDirectories(sourceDirectory, "*", enumeration))
         {
             // The browser extension and any previous/staged EMPTY1 install are
             // siblings of Runtime, not runtime payload. Exclude these folders even
@@ -1972,6 +1996,9 @@ internal static class ProcessSupervisor
         {
             try
             {
+                if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                    continue;
+
                 string id = Path.GetFileName(directory);
                 if (!Guid.TryParseExact(id, "N", out _)) continue;
 
@@ -2330,6 +2357,8 @@ internal static class DevelopmentToolsSelfTest
             if (!DevelopmentTools.Execute(new Request { Action = "delete", Path = source }).Ok || File.Exists(source)) return 30;
             if (!WorkspacePolicy.IsWithin(Path.Combine(root, "child", "file.txt"), root)) return 31;
             if (WorkspacePolicy.IsWithin(root + "-outside", root)) return 32;
+            if (!SetupForm.InstallPathsOverlap(Path.Combine(root, "old-install", "Runtime", "nested"), Path.Combine(root, "old-install"))) return 82;
+            if (SetupForm.InstallPathsOverlap(Path.Combine(root, "old-install"), Path.Combine(root, "new-install"))) return 83;
 
             string pruneRoot = Path.Combine(root, "job-prune-test");
             string oldCompletedId = Guid.NewGuid().ToString("N");
@@ -2361,6 +2390,12 @@ internal static class DevelopmentToolsSelfTest
             {
                 Directory.CreateSymbolicLink(linkPath, outsideRoot);
                 if (WorkspacePolicy.IsWithin(Path.Combine(linkPath, "escaped.txt"), root)) return 41;
+                string copySource = Path.Combine(root, "copy-reparse-source");
+                string copyTarget = Path.Combine(root, "copy-reparse-target");
+                Directory.CreateDirectory(copySource);
+                Directory.CreateSymbolicLink(Path.Combine(copySource, "outside"), outsideRoot);
+                SetupForm.CopyDirectory(copySource, copyTarget);
+                if (Directory.Exists(Path.Combine(copyTarget, "outside"))) return 84;
                 if (WorkspacePolicy.IsWithin(Path.Combine(linkPath, "..", "escaped.txt"), root)) return 44;
                 string traversalPath = Path.Combine(linkPath, "..", "escaped.txt");
                 var rawTouched = WorkspacePolicy.TouchedPaths(new Request { Action = "read", Path = traversalPath });

@@ -17,11 +17,12 @@ permissions:
 # pushes cannot race while updating the generated package.
 concurrency:
   group: empty1-package-main
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - name: Check out main
         uses: actions/checkout@v4

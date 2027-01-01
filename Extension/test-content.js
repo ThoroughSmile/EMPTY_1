@@ -3,25 +3,48 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync(__dirname + "/content.js", "utf8");
-const messages = [], sent = [], intervals = [], statusNodes = [];
+
+const messages = [], sent = [], intervals = [], statusNodes = [], listeners = {};
 const body = { appendChild(node) { statusNodes.push(node); node.isConnected = true; } };
 function message(role, text) {
-  return { innerText:text||"", textContent:text||"", isConnected:true,
-    getAttribute(name) { return name === "data-message-author-role" ? role : null; } };
+  return {
+    innerText:text||"", textContent:text||"", isConnected:true,
+    getAttribute(name) { return name === "data-message-author-role" ? role : null; }
+  };
 }
+const composer = {
+  innerText:"", textContent:"", value:"",
+  focus(){},
+  contains(node){return node===this;},
+  dispatchEvent(){},
+  getAttribute(){return null;}
+};
+const sendButton = {
+  disabled:false,
+  getAttribute(name){return name==="data-testid" ? "send-button" : null;},
+  closest(selector){return selector==="button" ? this : null;},
+  click(){}
+};
 const document = {
   body, documentElement:{}, getElementById(){return null;},
   createElement(){return {style:{},setAttribute(){},textContent:"",id:"",isConnected:true};},
-  querySelector(){return null;},
+  querySelector(selector) {
+    if (selector.includes("prompt-textarea") || selector.includes('[contenteditable="true"]')) return composer;
+    if (selector === '[data-testid="send-button"]') return sendButton;
+    return null;
+  },
   querySelectorAll(selector) {
     if (selector === "[data-message-author-role]") return messages;
     if (selector === '[data-message-author-role="user"]') return messages.filter(n=>n.getAttribute("data-message-author-role")==="user");
-    if (selector === "button") return [];
+    if (selector === "button") return [sendButton];
     return [];
   },
-  addEventListener(){}, execCommand(){return false;}
+  addEventListener(name, callback) { (listeners[name] ||= []).push(callback); },
+  execCommand(command, showUI, text){composer.innerText=text;composer.textContent=text;return true;}
 };
 class FakeMutationObserver { constructor(callback){this.callback=callback;} observe(){} }
+class FakeInputEvent {}
+class FakeTextArea {}
 const window = {setInterval(callback){intervals.push(callback);return intervals.length;}};
 const chrome = {runtime:{
   lastError:null,
@@ -31,18 +54,34 @@ const chrome = {runtime:{
     else if(request.type==="EMPTY1_TOOL") callback({ok:true,content:"fixture result"});
   }
 }};
-const context = {window,document,chrome,location:{href:"https://chatgpt.com/c/test"},
- MutationObserver:FakeMutationObserver,console:{info(){},error(){}},
- setTimeout(){return 1;},clearTimeout(){},Date,InputEvent:class{},HTMLTextAreaElement:class{}};
-messages.push(message("user","Old prompt"),message("assistant","Old marker [[EMPTY1_READ C:\\old\\one.txt]]"));
+const context = {
+  window,document,chrome,location:{href:"https://chatgpt.com/c/test"},
+  MutationObserver:FakeMutationObserver,console:{info(){},error(){}},
+  setTimeout(){return 1;},clearTimeout(){},Date,InputEvent:FakeInputEvent,
+  HTMLTextAreaElement:FakeTextArea
+};
+messages.push(message("user","Old prompt"),message("assistant",'[[EMPTY1_READ C:\\old\\one.txt]]'));
 vm.runInNewContext(source,context,{filename:"content.js"});
 assert.equal(intervals.length,1);
 assert.equal(sent[0].type,"EMPTY1_HEALTHCHECK");
 assert.equal(statusNodes.length,1);
+assert.equal(listeners.click.length,1);
+assert.equal(listeners.keydown.length,1);
+assert.equal(listeners.submit.length,1);
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,0,"Existing markers must not run");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,0,"Existing history markers must never run");
 
-const newUser=message("user","Read the file");
+// The transcript can hydrate after the extension loads. DOM insertion is not a user submission.
+messages.push(message("user","Delayed old prompt"));
+messages.push(message("assistant",'[[EMPTY1_READ D:\\old\\delayed.txt]]'));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,0,"Late-loaded history must be baselined, not executed");
+
+// A genuine click on ChatGPT Send is paired with the new user message content.
+composer.innerText="Read the requested file";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+const newUser=message("user","Read the requested file");
 messages.push(newUser);
 intervals[0]();
 const placeholder=message("assistant","");
@@ -51,15 +90,20 @@ intervals[0]();
 placeholder.innerText='[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]';
 placeholder.textContent=placeholder.innerText;
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"New turn assistant placeholder must be scanned");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"New assistant placeholder after a matched submission must be scanned");
 assert.equal(sent.find(x=>x.type==="EMPTY1_TOOL").command.path,"D:\\AI\\model_playground\\bot.py.txt");
 
-messages.splice(0,0,message("user","Old lazy-loaded user"));
+// Older history inserted above the active turn must not run.
+messages.splice(0,0,message("user","Older lazy-loaded user"));
 messages.splice(1,0,message("assistant",'[[EMPTY1_READ D:\\old\\lazy.txt]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"Older messages inserted above transcript must be ignored");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"Older lazy-loaded history must never execute");
 
-messages.push(message("user","Read another file"));
+// A second turn submitted with Enter must also match by composer text.
+composer.innerText="Read the latest log";
+composer.textContent=composer.innerText;
+listeners.keydown[0]({key:"Enter",shiftKey:false,isComposing:false,target:composer});
+messages.push(message("user","Read the latest log"));
 messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]'));
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2);
@@ -68,7 +112,8 @@ assert.equal(second.path,"D:\\AI\\logs\\latest.log");
 assert.equal(second.startLine,20);
 assert.equal(second.endLine,40);
 
+// Assistant content without a newly submitted user message is ignored.
 messages.push(message("assistant",'[[EMPTY1_TOOL {"action":"read","path":"D:\\\\fallback.txt"}]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3,"Tail assistant fallback must be detected");
-console.log("EMPTY1 content detection and startup diagnostics tests passed.");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2);
+console.log("EMPTY1 submission-matched detection and delayed-history tests passed.");

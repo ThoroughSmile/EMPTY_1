@@ -30,9 +30,14 @@ internal static class Program
             return 0;
         }
 
-        // Browser native messaging arguments select the stdio protocol.
+        // Keep the native host's default working directory stable across browsers.
+        // Chrome normally sets it to the host binary folder; explicitly match that
+        // behavior for Firefox and for workspace checks.
         if (args.Length > 0)
+        {
+            Environment.CurrentDirectory = AppContext.BaseDirectory;
             return NativeHost.Process(Console.OpenStandardInput(), Console.OpenStandardOutput());
+        }
 
         ApplicationConfiguration.Initialize();
         Application.Run(new SetupForm());
@@ -645,11 +650,13 @@ internal static class SelfTest
             // then exchange a length-prefixed request over the inherited standard streams.
             if (!NativeHostProcessTest(root, file)) return 12;
             int backgroundTest = NativeHostBackgroundProcessTest(root);
-            if (backgroundTest != 0) return backgroundTest;
+            bool detachNotAllowedByRunner = backgroundTest == 155;
+            if (backgroundTest != 0 && !detachNotAllowedByRunner) return backgroundTest;
             string elevationRequestPath = Path.Combine(root, "elevation.request.json");
             if (ElevatedRunner.ResponsePathFor(elevationRequestPath) != Path.Combine(root, "elevation.request.response.json")) return 15;
-            int developmentTests = DevelopmentToolsSelfTest.Run();
-            return developmentTests;
+            int developmentTests = DevelopmentToolsSelfTest.Run(skipBackgroundDetachmentTests: detachNotAllowedByRunner);
+            if (developmentTests != 0) return developmentTests;
+            return detachNotAllowedByRunner ? 155 : 0;
         }
         catch { return 13; }
         finally { try { Directory.Delete(root, true); } catch { } }
@@ -812,6 +819,11 @@ internal static class DevelopmentTools
     {
         try
         {
+            string action = (request.Action ?? "").Trim().ToLowerInvariant();
+            if (action is "run" or "build" or "test" or "debug" or "start" &&
+                string.IsNullOrWhiteSpace(request.WorkingDirectory))
+                request.WorkingDirectory = Environment.CurrentDirectory;
+
             if (!WorkspacePolicy.Authorize(request, out var reason))
                 return Response.Fail(reason);
 
@@ -1045,8 +1057,9 @@ internal static class DevelopmentTools
         try
         {
             if (!process.Start()) return Response.Fail("Windows did not start the requested process.");
-            Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
-            Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+            process.StandardInput.Close();
+            Task<(string Text, bool Truncated)> stdoutTask = ReadLimitedAsync(process.StandardOutput);
+            Task<(string Text, bool Truncated)> stderrTask = ReadLimitedAsync(process.StandardError);
             Task exitTask = process.WaitForExitAsync();
             bool timedOut = Task.WhenAny(exitTask, Task.Delay(timeout)).GetAwaiter().GetResult() != exitTask;
             if (timedOut)
@@ -1054,17 +1067,17 @@ internal static class DevelopmentTools
                 try { process.Kill(true); } catch { }
             }
             process.WaitForExit();
-            string stdout = Limit(stdoutTask.GetAwaiter().GetResult());
-            string stderr = Limit(stderrTask.GetAwaiter().GetResult());
+            var stdoutResult = stdoutTask.GetAwaiter().GetResult();
+            var stderrResult = stderrTask.GetAwaiter().GetResult();
             return new Response
             {
                 Ok = true,
                 ProcessId = process.Id,
                 ExitCode = process.ExitCode,
                 ProcessState = timedOut ? "timedOut" : "completed",
-                Stdout = stdout,
-                Stderr = stderr,
-                Truncated = stdout.Length >= MaxTextChars || stderr.Length >= MaxTextChars,
+                Stdout = stdoutResult.Text,
+                Stderr = stderrResult.Text,
+                Truncated = stdoutResult.Truncated || stderrResult.Truncated,
                 Content = timedOut ? "Process exceeded the " + timeout.ToString("N0") + " ms timeout and was stopped." : "Process finished."
             };
         }
@@ -1082,6 +1095,7 @@ internal static class DevelopmentTools
             WorkingDirectory = workingDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
@@ -1131,7 +1145,24 @@ internal static class DevelopmentTools
         return count;
     }
 
-    private static string Limit(string value) => value.Length <= MaxTextChars ? value : value[..MaxTextChars] + "\n[EMPTY1 output truncated]";
+    private static async Task<(string Text, bool Truncated)> ReadLimitedAsync(StreamReader reader)
+    {
+        var result = new StringBuilder();
+        char[] buffer = new char[8192];
+        bool truncated = false;
+        while (true)
+        {
+            int count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
+            if (count == 0) break;
+            int remaining = Math.Max(0, MaxTextChars - result.Length);
+            int take = Math.Min(count, remaining);
+            if (take > 0) result.Append(buffer, 0, take);
+            if (take < count) truncated = true;
+        }
+
+        if (truncated) result.Append("\n[EMPTY1 output truncated]");
+        return (result.ToString(), truncated);
+    }
 }
 
 internal static class WorkspacePolicy
@@ -1207,6 +1238,9 @@ internal static class WorkspacePolicy
     public static bool Authorize(Request request, out string error)
     {
         error = "";
+        if (string.Equals(request.Action, "ping", StringComparison.OrdinalIgnoreCase))
+            return true;
+
         var settings = Load();
         var paths = TouchedPaths(request);
         bool inside = settings.Restricted &&
@@ -1328,6 +1362,9 @@ internal static class ProcessSupervisor
 
     public static Response Start(Request request)
     {
+        if (string.IsNullOrWhiteSpace(request.WorkingDirectory))
+            request.WorkingDirectory = Environment.CurrentDirectory;
+
         string id = Guid.NewGuid().ToString("N");
         string directory = Path.Combine(JobsRoot, id);
         Directory.CreateDirectory(directory);
@@ -1369,6 +1406,7 @@ internal static class ProcessSupervisor
             var start = DevelopmentTools.CreateStartInfo(executable, request.Arguments, workingDirectory);
             using var process = new Process { StartInfo = start };
             if (!process.Start()) throw new InvalidOperationException("Windows did not start the process.");
+            process.StandardInput.Close();
 
             DateTimeOffset processStartedUtc = process.StartTime.ToUniversalTime();
             WriteState(statePath, new JobState
@@ -1386,8 +1424,8 @@ internal static class ProcessSupervisor
 
             using var stdout = new FileStream(Path.Combine(directory, "stdout.log"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
             using var stderr = new FileStream(Path.Combine(directory, "stderr.log"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
-            Task outTask = process.StandardOutput.BaseStream.CopyToAsync(stdout);
-            Task errTask = process.StandardError.BaseStream.CopyToAsync(stderr);
+            Task<bool> outTask = CopyBoundedAsync(process.StandardOutput.BaseStream, stdout, MaxLogBytes);
+            Task<bool> errTask = CopyBoundedAsync(process.StandardError.BaseStream, stderr, MaxLogBytes);
             int timeout = Math.Clamp(request.TimeoutMs ?? 0, 0, 600_000);
             bool timedOut = timeout > 0 && !process.WaitForExit(timeout);
             if (timedOut)
@@ -1395,7 +1433,10 @@ internal static class ProcessSupervisor
                 try { process.Kill(true); } catch { }
             }
             process.WaitForExit();
-            Task.WhenAll(outTask, errTask).GetAwaiter().GetResult();
+            bool stdoutTruncated = outTask.GetAwaiter().GetResult();
+            bool stderrTruncated = errTask.GetAwaiter().GetResult();
+            if (stdoutTruncated) File.WriteAllText(Path.Combine(directory, "stdout.truncated"), "1");
+            if (stderrTruncated) File.WriteAllText(Path.Combine(directory, "stderr.truncated"), "1");
 
             bool stopped = File.Exists(Path.Combine(directory, "stop.requested"));
             WriteState(statePath, new JobState
@@ -1451,7 +1492,10 @@ internal static class ProcessSupervisor
         string directory = GetJobDirectory(request.JobId);
         string stdout = ReadLog(Path.Combine(directory, "stdout.log"));
         string stderr = ReadLog(Path.Combine(directory, "stderr.log"));
-        return new Response { Ok = true, JobId = request.JobId, Stdout = stdout, Stderr = stderr, Truncated = stdout.Length >= MaxLogChars || stderr.Length >= MaxLogChars };
+        bool truncated = stdout.Length >= MaxLogChars || stderr.Length >= MaxLogChars ||
+            File.Exists(Path.Combine(directory, "stdout.truncated")) ||
+            File.Exists(Path.Combine(directory, "stderr.truncated"));
+        return new Response { Ok = true, JobId = request.JobId, Stdout = stdout, Stderr = stderr, Truncated = truncated };
     }
 
     public static Response Stop(Request request)
@@ -1479,7 +1523,29 @@ internal static class ProcessSupervisor
         return new Response { Ok = true, JobId = request.JobId, ProcessState = "stopRequested", Content = "A stop request was sent." };
     }
 
-    private const int MaxLogChars = 200_000;
+    private const int MaxLogChars = 60_000;
+    private const int MaxLogBytes = 2 * 1024 * 1024;
+
+    private static async Task<bool> CopyBoundedAsync(Stream input, Stream output, int maxBytes)
+    {
+        byte[] buffer = new byte[8192];
+        int written = 0;
+        bool truncated = false;
+        while (true)
+        {
+            int count = await input.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
+            if (count == 0) break;
+            int take = Math.Min(count, Math.Max(0, maxBytes - written));
+            if (take > 0)
+            {
+                await output.WriteAsync(buffer, 0, take).ConfigureAwait(false);
+                written += take;
+            }
+            if (take < count) truncated = true;
+        }
+        await output.FlushAsync().ConfigureAwait(false);
+        return truncated;
+    }
 
     private static string ReadLog(string path)
     {
@@ -1520,7 +1586,7 @@ internal static class ProcessSupervisor
 
 internal static class DevelopmentToolsSelfTest
 {
-    public static int Run()
+    public static int Run(bool skipBackgroundDetachmentTests = false)
     {
         string root = Path.Combine(Path.GetTempPath(), "EMPTY1-DevTools-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -1537,52 +1603,55 @@ internal static class DevelopmentToolsSelfTest
             if (!list.Ok || list.Items is null || !list.Items.Any(item => item.Contains("sample.txt", StringComparison.Ordinal))) return 24;
             var search = DevelopmentTools.Execute(new Request { Action = "search", Path = root, Query = "beta" });
             if (!search.Ok || search.Matches is null || search.Matches.Length != 1) return 25;
-            var background = DevelopmentTools.Execute(new Request
+            if (!skipBackgroundDetachmentTests)
             {
-                Action = "start",
-                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
-                Arguments = new[] { "/d", "/c", "echo EMPTY1_BACKGROUND_TEST_OK" },
-                WorkingDirectory = root,
-                TimeoutMs = 15_000
-            });
-            if (!background.Ok || string.IsNullOrWhiteSpace(background.JobId)) return 34;
-            Response? backgroundStatus = null;
-            for (int attempt = 0; attempt < 50; attempt++)
-            {
-                backgroundStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = background.JobId });
-                if (backgroundStatus.ProcessState is "completed" or "failed" or "timedOut" or "stopped") break;
-                Thread.Sleep(100);
+                var background = DevelopmentTools.Execute(new Request
+                {
+                    Action = "start",
+                    FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                    Arguments = new[] { "/d", "/c", "echo EMPTY1_BACKGROUND_TEST_OK" },
+                    WorkingDirectory = root,
+                    TimeoutMs = 15_000
+                });
+                if (!background.Ok || string.IsNullOrWhiteSpace(background.JobId)) return 34;
+                Response? backgroundStatus = null;
+                for (int attempt = 0; attempt < 50; attempt++)
+                {
+                    backgroundStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = background.JobId });
+                    if (backgroundStatus.ProcessState is "completed" or "failed" or "timedOut" or "stopped") break;
+                    Thread.Sleep(100);
+                }
+                if (backgroundStatus?.ProcessState != "completed") return 35;
+                var backgroundOutput = ProcessSupervisor.Output(new Request { Action = "output", JobId = background.JobId });
+                if (!(backgroundOutput.Stdout ?? "").Contains("EMPTY1_BACKGROUND_TEST_OK", StringComparison.Ordinal)) return 36;
+    
+                var stoppable = DevelopmentTools.Execute(new Request
+                {
+                    Action = "start",
+                    FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                    Arguments = new[] { "/d", "/c", "ping -n 30 127.0.0.1 > nul" },
+                    WorkingDirectory = root,
+                    TimeoutMs = 60_000
+                });
+                if (!stoppable.Ok || string.IsNullOrWhiteSpace(stoppable.JobId)) return 37;
+                Response? runningStatus = null;
+                for (int attempt = 0; attempt < 50; attempt++)
+                {
+                    runningStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = stoppable.JobId });
+                    if (runningStatus.ProcessState == "running") break;
+                    Thread.Sleep(100);
+                }
+                if (runningStatus?.ProcessState != "running") return 38;
+                if (!ProcessSupervisor.Stop(new Request { Action = "stop", JobId = stoppable.JobId }).Ok) return 39;
+                Response? stoppedStatus = null;
+                for (int attempt = 0; attempt < 50; attempt++)
+                {
+                    stoppedStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = stoppable.JobId });
+                    if (stoppedStatus.ProcessState == "stopped") break;
+                    Thread.Sleep(100);
+                }
+                if (stoppedStatus?.ProcessState != "stopped") return 40;
             }
-            if (backgroundStatus?.ProcessState != "completed") return 35;
-            var backgroundOutput = ProcessSupervisor.Output(new Request { Action = "output", JobId = background.JobId });
-            if (!(backgroundOutput.Stdout ?? "").Contains("EMPTY1_BACKGROUND_TEST_OK", StringComparison.Ordinal)) return 36;
-
-            var stoppable = DevelopmentTools.Execute(new Request
-            {
-                Action = "start",
-                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
-                Arguments = new[] { "/d", "/c", "ping -n 30 127.0.0.1 > nul" },
-                WorkingDirectory = root,
-                TimeoutMs = 60_000
-            });
-            if (!stoppable.Ok || string.IsNullOrWhiteSpace(stoppable.JobId)) return 37;
-            Response? runningStatus = null;
-            for (int attempt = 0; attempt < 50; attempt++)
-            {
-                runningStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = stoppable.JobId });
-                if (runningStatus.ProcessState == "running") break;
-                Thread.Sleep(100);
-            }
-            if (runningStatus?.ProcessState != "running") return 38;
-            if (!ProcessSupervisor.Stop(new Request { Action = "stop", JobId = stoppable.JobId }).Ok) return 39;
-            Response? stoppedStatus = null;
-            for (int attempt = 0; attempt < 50; attempt++)
-            {
-                stoppedStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = stoppable.JobId });
-                if (stoppedStatus.ProcessState == "stopped") break;
-                Thread.Sleep(100);
-            }
-            if (stoppedStatus?.ProcessState != "stopped") return 40;
 
             string copy = Path.Combine(root, "copy.txt");
             if (!DevelopmentTools.Execute(new Request { Action = "copy", Path = source, DestinationPath = copy }).Ok || !File.Exists(copy)) return 26;

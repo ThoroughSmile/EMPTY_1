@@ -14,6 +14,7 @@ const statusNodes = [];
 let observerCallback = null;
 let generating = true;
 let sendClicks = 0;
+let returnedAssistantPlaceholder = null;
 let nextTimerId = 0;
 
 function message(role, text) {
@@ -59,12 +60,19 @@ const sendButton = {
   click() {
     sendClicks++;
     for (const callback of listeners.click || []) callback({ target: this });
+    // A real submit button also dispatches the form submit event during activation.
+    const composerForm = { contains(node) { return node === composer; } };
+    for (const callback of listeners.submit || []) callback({ target: composerForm });
     const submittedText = composer.innerText || composer.textContent || "";
     messages.push(message("user", submittedText));
     // A distinct user bubble may appear before the confirmation poll. Verify
     // that the returned result was inserted, not merely that the newest user
     // message happened to contain the result marker.
-    if (sendClicks === 1) messages.push(message("user", "A separate later user bubble"));
+    if (sendClicks === 1) {
+      messages.push(message("user", "A separate later user bubble"));
+      returnedAssistantPlaceholder = message("assistant", "");
+      messages.push(returnedAssistantPlaceholder);
+    }
     composer.innerText = "";
     composer.textContent = "";
     if (observerCallback) observerCallback();
@@ -213,6 +221,10 @@ assert.equal(sent.filter(item => item.type === "EMPTY1_TOOL").length, 1,
   "The genuine submitted assistant marker must invoke the native host.");
 assert.equal(sendClicks, 0,
   "EMPTY1 must not send a tool result while ChatGPT is still generating.");
+const armedBeforeResultDelivery = sent.filter(item =>
+  item.type === "EMPTY1_DIAGNOSTIC" && item.event === "submission_armed").length;
+assert.equal(armedBeforeResultDelivery, 1,
+  "The real user Send event should arm exactly one pending submission.");
 
 generating = false;
 flushTimers();
@@ -230,15 +242,36 @@ assert.ok(completedToast,
 assert.equal(completedToast.isConnected, false,
   "The successful status toast must remove itself instead of covering the chat indefinitely.");
 assert.equal(composer.innerText, "", "The result should not remain stuck in the composer.");
+const armedAfterResultDelivery = sent.filter(item =>
+  item.type === "EMPTY1_DIAGNOSTIC" && item.event === "submission_armed").length;
+assert.equal(armedAfterResultDelivery, armedBeforeResultDelivery,
+  "EMPTY1's automated result click and form submit must not arm a phantom user submission.");
+assert.ok(sent.some(item =>
+  item.type === "EMPTY1_DIAGNOSTIC" && item.event === "automated_result_send_ignored"),
+  "The diagnostic log should record that the automated result click was intentionally ignored.");
 
-// The programmatically submitted result is a trusted continuation turn.
-// ChatGPT must be able to respond with another local request.
-messages.push(message("assistant",
-  '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\next-step.txt"}]]'));
+// The result bubble becomes a trusted continuation turn after delivery confirmation.
+// ChatGPT may insert an assistant placeholder before confirmation, then populate it later.
+assert.ok(returnedAssistantPlaceholder,
+  "The fixture should insert an assistant placeholder before result confirmation.");
+returnedAssistantPlaceholder.innerText =
+  '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\next-step.txt"}]]';
+returnedAssistantPlaceholder.textContent = returnedAssistantPlaceholder.innerText;
 intervals[0]();
 assert.equal(sent.filter(item => item.type === "EMPTY1_TOOL").length, 2,
-  "A new assistant response following the returned tool result must be eligible for the next tool call.");
+  "A response placeholder inserted before result confirmation must remain eligible for chained tool calls.");
 assert.equal(sent.filter(item => item.type === "EMPTY1_TOOL")[1].command.path,
   "D:\\AI\\next-step.txt");
 
-console.log("EMPTY1 result delivery, continuation turns, and chained tool requests pass.");
+// A genuine form submission must still create a pending user submission.
+const armedBeforeHumanFormSubmit = sent.filter(item =>
+  item.type === "EMPTY1_DIAGNOSTIC" && item.event === "submission_armed").length;
+composer.innerText = "A genuine user form submission";
+composer.textContent = composer.innerText;
+listeners.submit[0]({ target: { contains(node) { return node === composer; } } });
+const armedAfterHumanFormSubmit = sent.filter(item =>
+  item.type === "EMPTY1_DIAGNOSTIC" && item.event === "submission_armed").length;
+assert.equal(armedAfterHumanFormSubmit, armedBeforeHumanFormSubmit + 1,
+  "A genuine user form submission must still arm normal message matching.");
+
+console.log("EMPTY1 result delivery, automated-send suppression, human-send matching, continuation turns, and chained tool requests pass.");

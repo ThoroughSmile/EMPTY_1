@@ -1780,6 +1780,8 @@ internal static class DevelopmentTools
 
     private static void CopyDirectory(string source, string destination)
     {
+        if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("EMPTY1 does not follow symbolic links or junctions when copying a directory root.");
         Directory.CreateDirectory(destination);
         var options = new EnumerationOptions
         {
@@ -2550,6 +2552,20 @@ internal static class DevelopmentToolsSelfTest
                 Directory.CreateSymbolicLink(Path.Combine(copySource, "outside"), outsideRoot);
                 SetupForm.CopyDirectory(copySource, copyTarget);
                 if (Directory.Exists(Path.Combine(copyTarget, "outside"))) return 84;
+
+                string topLevelLink = Path.Combine(root, "copy-root-link");
+                string topLevelLinkTarget = Path.Combine(root, "copy-root-link-target");
+                Directory.CreateDirectory(topLevelLinkTarget);
+                File.WriteAllText(Path.Combine(topLevelLinkTarget, "outside.txt"), "outside");
+                Directory.CreateSymbolicLink(topLevelLink, topLevelLinkTarget);
+                string rejectedCopy = Path.Combine(root, "copy-root-link-result");
+                var rejected = DevelopmentTools.Execute(new Request
+                {
+                    Action = "copy",
+                    Path = topLevelLink,
+                    DestinationPath = rejectedCopy
+                });
+                if (rejected.Ok || Directory.Exists(rejectedCopy)) return 85;
                 if (WorkspacePolicy.IsWithin(Path.Combine(linkPath, "..", "escaped.txt"), root)) return 44;
                 string traversalPath = Path.Combine(linkPath, "..", "escaped.txt");
                 var rawTouched = WorkspacePolicy.TouchedPaths(new Request { Action = "read", Path = traversalPath });

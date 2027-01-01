@@ -443,7 +443,7 @@ internal sealed class SetupForm : Form
         }
     }
 
-    private static void RemoveOwnedFiles(string home)
+    internal static void RemoveOwnedFiles(string home)
     {
         if (!Directory.Exists(home))
             return;
@@ -468,6 +468,9 @@ internal sealed class SetupForm : Form
             if (File.Exists(file))
                 File.Delete(file);
         }
+        var chromium = Path.Combine(home, "Extension", "chromium");
+        if (Directory.Exists(chromium) && !Directory.EnumerateFileSystemEntries(chromium).Any())
+            Directory.Delete(chromium);
         var extension = Path.Combine(home, "Extension");
         if (Directory.Exists(extension) && !Directory.EnumerateFileSystemEntries(extension).Any())
             Directory.Delete(extension);
@@ -726,6 +729,44 @@ internal static class SelfTest
             if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.dll")) != "managed-assembly") return 6;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "fr", "resources.dll")) != "satellite-assembly") return 7;
             if (Directory.Exists(Path.Combine(runtimeTarget, "Extension"))) return 8;
+
+            string cleanupRoot = Path.Combine(root, "cleanup-test");
+            Directory.CreateDirectory(Path.Combine(cleanupRoot, "Runtime", "nested"));
+            File.WriteAllText(Path.Combine(cleanupRoot, "Runtime", "nested", "owned.dll"), "owned");
+            foreach (string relative in new[]
+            {
+                "EMPTY1.Reader.exe", "native-host-chromium.json", "native-host-firefox.json",
+                Path.Combine("Extension", "manifest.json"),
+                Path.Combine("Extension", "background.js"),
+                Path.Combine("Extension", "content.js"),
+                Path.Combine("Extension", "test-content.js"),
+                Path.Combine("Extension", "test-background.js"),
+                Path.Combine("Extension", "chromium", "manifest.json"),
+                Path.Combine("Extension", "chromium", "background.js"),
+                Path.Combine("Extension", "chromium", "content.js"),
+                "README.txt"
+            })
+            {
+                string ownedPath = Path.Combine(cleanupRoot, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(ownedPath)!);
+                File.WriteAllText(ownedPath, "owned");
+            }
+            string userFile = Path.Combine(cleanupRoot, "user-notes.txt");
+            File.WriteAllText(userFile, "keep");
+            SetupForm.RemoveOwnedFiles(cleanupRoot);
+            if (Directory.Exists(Path.Combine(cleanupRoot, "Runtime"))) return 45;
+            if (Directory.Exists(Path.Combine(cleanupRoot, "Extension"))) return 46;
+            if (!File.Exists(userFile) || File.ReadAllText(userFile) != "keep") return 47;
+            Directory.Delete(cleanupRoot, true);
+
+            string preserveRoot = Path.Combine(root, "cleanup-preserve-test");
+            Directory.CreateDirectory(Path.Combine(preserveRoot, "Extension", "chromium"));
+            File.WriteAllText(Path.Combine(preserveRoot, "Extension", "chromium", "custom.js"), "user content");
+            SetupForm.RemoveOwnedFiles(preserveRoot);
+            if (!File.Exists(Path.Combine(preserveRoot, "Extension", "chromium", "custom.js"))) return 49;
+            if (!Directory.Exists(Path.Combine(preserveRoot, "Extension"))) return 50;
+            Directory.Delete(preserveRoot, true);
+
             var request = JsonSerializer.SerializeToUtf8Bytes(new { action = "read", path = file });
             var frame = new byte[4 + request.Length]; BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), request.Length); request.CopyTo(frame.AsSpan(4));
             using var input = new MemoryStream(frame); using var output = new MemoryStream();

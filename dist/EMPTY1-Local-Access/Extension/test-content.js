@@ -24,7 +24,9 @@ const document = {
     if (selector.includes("button")) return [];
     return [];
   },
-  addEventListener(type, callback) { listeners[type] = callback; },
+  addEventListener(type, callback) {
+    (listeners[type] ||= []).push(callback);
+  },
   execCommand() {},
 };
 class FakeMutationObserver {
@@ -49,6 +51,10 @@ const context = {
 vm.runInNewContext(source, context, { filename: "content.js" });
 assert.equal(intervals.length, 1, "Assistant message scanner should be scheduled");
 
+function fire(type, event) {
+  for (const listener of listeners[type] || []) listener(event);
+}
+
 const oldUser = { innerText: "previous request" };
 const oldAssistant = { innerText: '[[EMPTY1_READ D:\\old\\file.txt]]' };
 users.push(oldUser);
@@ -56,18 +62,20 @@ assistants.push(oldAssistant);
 intervals[0]();
 assert.equal(sent.length, 0, "Old conversation markers must never run after load");
 
-// Reproduce the ChatGPT timing race: an empty assistant placeholder is inserted
-// after submission but before the new user message appears in the DOM.
-listeners.submit({ target: { querySelector() { return {}; } } });
+// Reproduce both timing races: an assistant placeholder appears before the new
+// user node, and that user node is first inserted with empty text.
+fire("submit", { target: { querySelector() { return {}; } } });
 const earlyPlaceholder = { innerText: "" };
 assistants.push(earlyPlaceholder);
 intervals[0]();
-const newUser = { innerText: "Please read the source file now." };
+const newUser = { innerText: "" };
 users.push(newUser);
+intervals[0]();
+newUser.innerText = "Please read the source file now.";
 intervals[0]();
 earlyPlaceholder.innerText = '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]';
 intervals[0]();
-assert.equal(sent.length, 1, "A marker in an early-created assistant placeholder must run");
+assert.equal(sent.length, 1, "A marker in an early assistant placeholder must run after an initially empty user node is detected");
 assert.equal(sent[0].type, "EMPTY1_TOOL");
 assert.equal(sent[0].command.action, "read");
 assert.equal(sent[0].command.path, "D:\\AI\\model_playground\\bot.py.txt");
@@ -75,8 +83,11 @@ assert.equal(sent[0].command.path, "D:\\AI\\model_playground\\bot.py.txt");
 intervals[0]();
 assert.equal(sent.length, 1, "The same response marker must not execute twice");
 
-// A second assistant message in the same response must also be considered.
-listeners.submit({ target: { querySelector() { return {}; } } });
+// Keyboard Enter is supported when ChatGPT sends without a form submit event.
+fire("keydown", {
+  key: "Enter", shiftKey: false, isComposing: false,
+  target: { closest() { return {}; } }
+});
 const nextUser = { innerText: "Read the log range." };
 users.push(nextUser);
 const reasoningMessage = { innerText: "Working through the request." };

@@ -6,23 +6,11 @@
   const readPattern = /\[\[EMPTY1_READ\s+([^\]\r\n]+?)\s*\]\]/g;
   const userSelector = '[data-message-author-role="user"]';
   const assistantSelector = '[data-message-author-role="assistant"]';
-  const knownUsers = new WeakSet();
   const processedByMessage = new WeakMap();
   let waitingForUserMessage = false;
-  let expectedUserText = "";
+  let userBaseline = new Set();
   let currentTurnHasUser = false;
   let assistantBaseline = new Set();
-
-  function normalize(value) {
-    return String(value || "").replace(/\s+/g, " ").trim();
-  }
-
-  function composerText() {
-    const composer = document.querySelector('[contenteditable="true"][data-testid="prompt-textarea"]') ||
-      document.querySelector('[contenteditable="true"][role="textbox"]') ||
-      document.querySelector("textarea");
-    return normalize(composer instanceof HTMLTextAreaElement ? composer.value : composer?.innerText || composer?.textContent);
-  }
 
   function toast(message) {
     const old = document.getElementById("empty1-reader-toast");
@@ -41,18 +29,19 @@
   }
 
   function armTurn() {
-    // ChatGPT can create an empty assistant response node before its user message
-    // becomes visible. Snapshot assistant nodes at submission so that early nodes
-    // remain eligible when their message content arrives.
+    // Snapshot message identities before ChatGPT inserts the new user turn.
+    // Do not compare message text: ChatGPT can first insert an empty message node
+    // and populate it asynchronously, which previously caused a permanent miss.
     if (waitingForUserMessage) return;
-    expectedUserText = composerText();
     waitingForUserMessage = true;
     currentTurnHasUser = false;
+    userBaseline = new Set(document.querySelectorAll(userSelector));
     assistantBaseline = new Set(document.querySelectorAll(assistantSelector));
+    toast("EMPTY1 detected prompt submission; waiting for the new ChatGPT message.");
   }
 
-  // Arm only on a real submission. Repeated click + submit events for the same
-  // turn must not replace the assistant baseline or lose an early response node.
+  // Capture form submission, send-button clicks, and ChatGPT's Enter-to-send path.
+  // The guard prevents duplicate arming when click and submit both fire.
   document.addEventListener("submit", event => {
     if (event.target?.querySelector?.('[contenteditable="true"][data-testid="prompt-textarea"], textarea')) armTurn();
   }, true);
@@ -60,6 +49,12 @@
   document.addEventListener("click", event => {
     const button = event.target?.closest?.('button[data-testid="send-button"], button[aria-label="Send prompt"]');
     if (button) armTurn();
+  }, true);
+
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    const composer = event.target?.closest?.('[contenteditable="true"][data-testid="prompt-textarea"], [contenteditable="true"][role="textbox"], textarea');
+    if (composer) armTurn();
   }, true);
 
   function parseCommands(text) {
@@ -95,15 +90,10 @@
 
   function scanAssistant() {
     const users = Array.from(document.querySelectorAll(userSelector));
-    for (const node of users) {
-      if (knownUsers.has(node)) continue;
-      knownUsers.add(node);
-      if (!waitingForUserMessage) continue;
-      const submittedText = normalize(node.innerText || node.textContent);
-      if (!expectedUserText || submittedText.includes(expectedUserText)) {
-        waitingForUserMessage = false;
-        currentTurnHasUser = true;
-      }
+    if (waitingForUserMessage && users.some(node => !userBaseline.has(node))) {
+      waitingForUserMessage = false;
+      currentTurnHasUser = true;
+      toast("EMPTY1 detected the new user message; watching the assistant response.");
     }
 
     if (!currentTurnHasUser) return;
@@ -198,8 +188,7 @@
     attempt();
   }
 
-  // Existing conversation messages are baseline history, never executable commands.
-  for (const node of document.querySelectorAll(userSelector)) knownUsers.add(node);
+  // Existing conversation messages are excluded by the per-submission baseline sets.
 
   const observer = new MutationObserver(scanAssistant);
   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });

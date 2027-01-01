@@ -415,7 +415,6 @@ internal static class DetachedProcessLauncher
             service.Connect();
             rootFolderObject = service.GetFolder("\\");
             dynamic rootFolder = rootFolderObject;
-
             try
             {
                 taskObject = rootFolder.GetTask(taskName);
@@ -452,43 +451,19 @@ internal static class DetachedProcessLauncher
             return false;
         }
 
-        string lastError = "";
-        for (int attempt = 0; attempt < 5; attempt++)
-        {
-            bool deleteIssued = DeleteScheduledTaskComOnce(taskName, out string attemptError);
-            if (!string.IsNullOrWhiteSpace(attemptError)) lastError = attemptError;
-
-            // Verify that the task has actually disappeared. An inaccessible
-            // scheduler is treated as unknown, never as proof of deletion.
-            for (int verifyAttempt = 0; verifyAttempt < 5; verifyAttempt++)
-            {
-                if (!IsScheduledTaskRegistered(taskName)) return true;
-                Thread.Sleep(150);
-            }
-
-            if (!deleteIssued && attempt < 4)
-                Thread.Sleep(250 * (attempt + 1));
-        }
-
-        // COM can be temporarily unavailable after a short-lived scheduled
-        // action exits. Use Windows' own task client as a second removal path.
-        if (TryDeleteWithSchtasks(taskName, out string schtasksDiagnostic))
-        {
-            // Exit code zero from schtasks /Delete is the authoritative result;
-            // do not turn a successful deletion into failure because a subsequent
-            // COM query cannot reconnect to the scheduler service.
+        if (DeleteScheduledTaskComOnce(taskName, out string comDiagnostic))
             return true;
-        }
 
+        if (TryDeleteWithSchtasks(taskName, out string schtasksDiagnostic))
+            return true;
+
+        diagnostic = comDiagnostic;
         if (!string.IsNullOrWhiteSpace(schtasksDiagnostic))
-        {
-            lastError = string.IsNullOrWhiteSpace(lastError)
+            diagnostic = string.IsNullOrWhiteSpace(diagnostic)
                 ? schtasksDiagnostic
-                : lastError + " " + schtasksDiagnostic;
-        }
-
-        diagnostic = (lastError.Length == 0 ? "" : lastError + " ") +
-            "The task remains registered after deletion was requested. Task name: " + taskName + ".";
+                : diagnostic + " " + schtasksDiagnostic;
+        diagnostic = (diagnostic.Length == 0 ? "" : diagnostic + " ") +
+            "Task Scheduler could not remove the EMPTY1-owned task " + taskName + ".";
         return false;
     }
 
@@ -601,10 +576,10 @@ internal static class DetachedProcessLauncher
             process.StandardInput.Close();
             Task<string> stdout = process.StandardOutput.ReadToEndAsync();
             Task<string> stderr = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(10_000))
+            if (!process.WaitForExit(5_000))
             {
                 try { process.Kill(true); } catch { }
-                try { process.WaitForExit(2_000); } catch { }
+                try { process.WaitForExit(1_000); } catch { }
                 diagnostic = "schtasks.exe timed out while deleting task " + taskName + ".";
                 return false;
             }

@@ -2625,23 +2625,29 @@ internal static class ProcessSupervisor
             var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions);
             if (string.IsNullOrWhiteSpace(request?.ScheduledTaskName)) return true;
 
-            bool removed = DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName, out string diagnostic);
-            if (!removed)
+            string statePath = Path.Combine(directory, "state.json");
+            JobState? state = null;
+            if (File.Exists(statePath))
             {
-                string statePath = Path.Combine(directory, "state.json");
-                if (File.Exists(statePath))
+                state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
+                if (state?.TaskCleanupAttemptedUtc is DateTimeOffset previousAttempt &&
+                    DateTimeOffset.UtcNow - previousAttempt < TimeSpan.FromSeconds(3))
+                    return false;
+
+                if (state is not null)
                 {
-                    try
-                    {
-                        var state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
-                        if (state is not null)
-                        {
-                            state.Error = "Task Scheduler cleanup is pending: " + diagnostic;
-                            WriteState(statePath, state);
-                        }
-                    }
-                    catch { }
+                    state.TaskCleanupAttemptedUtc = DateTimeOffset.UtcNow;
+                    WriteState(statePath, state);
                 }
+            }
+
+            bool removed = DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName, out string diagnostic);
+            if (state is not null)
+            {
+                state.Error = removed
+                    ? null
+                    : "Task Scheduler cleanup is pending: " + diagnostic;
+                WriteState(statePath, state);
             }
             return removed;
         }
@@ -2838,6 +2844,7 @@ internal static class ProcessSupervisor
         public DateTimeOffset? SupervisorStartedUtc { get; set; }
         public DateTimeOffset? StartedUtc { get; set; }
         public DateTimeOffset? FinishedUtc { get; set; }
+        public DateTimeOffset? TaskCleanupAttemptedUtc { get; set; }
     }
 }
 

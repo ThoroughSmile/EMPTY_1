@@ -81,6 +81,7 @@ assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,0,"Late-loaded histor
 composer.innerText="Read the requested file";
 composer.textContent=composer.innerText;
 listeners.click[0]({target:sendButton});
+listeners.click[0]({target:sendButton}); // Duplicate click event for the same submitted prompt.
 const newUser=message("user","Read the requested file");
 messages.push(newUser);
 intervals[0]();
@@ -92,6 +93,13 @@ placeholder.textContent=placeholder.innerText;
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"New assistant placeholder after a matched submission must be scanned");
 assert.equal(sent.find(x=>x.type==="EMPTY1_TOOL").command.path,"D:\\AI\\model_playground\\bot.py.txt");
+
+// A duplicate Send event must not authorize a later same-text user DOM insertion.
+messages.push(message("user","Read the requested file"));
+messages.push(message("assistant",'[[EMPTY1_READ D:\\unsent-duplicate.txt]]'));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,
+  "Duplicate click events must not leave stale pending submissions");
 
 // Older history inserted above the active turn must not run.
 messages.splice(0,0,message("user","Older lazy-loaded user"));

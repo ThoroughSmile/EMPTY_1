@@ -81,7 +81,7 @@
 
     const now = Date.now();
     const previous = pendingSubmissions[pendingSubmissions.length - 1];
-    if (previous && previous.text === text && previous.href === location.href && now - previous.time < 1500)
+    if (previous && previous.text === text && previous.href === new URL(location.href).pathname && now - previous.time < 1500)
       return;
 
     pendingSubmissions.push({ text, href: new URL(location.href).pathname, time: now, source });

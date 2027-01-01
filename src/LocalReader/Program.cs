@@ -549,13 +549,20 @@ internal sealed class SetupForm : Form
             Directory.Delete(home);
     }
 
-    private static void CopyDirectory(string source, string target)
+    internal static void CopyDirectory(string source, string target)
     {
         Directory.CreateDirectory(target);
         foreach (var file in Directory.GetFiles(source))
             File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
         foreach (var directory in Directory.GetDirectories(source))
+        {
+            // The install parent may itself be the package Extension folder.
+            // In that case, exclude the nested destination subtree to avoid
+            // recursively copying EMPTY1 into itself.
+            if (WorkspacePolicy.IsWithin(target, directory))
+                continue;
             CopyDirectory(directory, Path.Combine(target, Path.GetFileName(directory)));
+        }
     }
 
     private static void Open(string url)
@@ -847,6 +854,16 @@ internal static class SelfTest
             RuntimeDeployment.CopyFiles(nestedSource, nestedRuntime);
             if (File.ReadAllText(Path.Combine(nestedRuntime, "EMPTY1.Reader.exe")) != "source-exe") return 63;
             if (Directory.Exists(Path.Combine(nestedRuntime, "EMPTY1-LocalAccess"))) return 64;
+
+            string extensionSource = Path.Combine(root, "extension-source");
+            Directory.CreateDirectory(Path.Combine(extensionSource, "chromium"));
+            File.WriteAllText(Path.Combine(extensionSource, "manifest.json"), "{}");
+            File.WriteAllText(Path.Combine(extensionSource, "chromium", "manifest.json"), "{}");
+            string nestedExtensionTarget = Path.Combine(extensionSource, "EMPTY1-LocalAccess", "Extension");
+            SetupForm.CopyDirectory(extensionSource, nestedExtensionTarget);
+            if (!File.Exists(Path.Combine(nestedExtensionTarget, "manifest.json"))) return 71;
+            if (!File.Exists(Path.Combine(nestedExtensionTarget, "chromium", "manifest.json"))) return 72;
+            if (Directory.Exists(Path.Combine(nestedExtensionTarget, "EMPTY1-LocalAccess"))) return 73;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.dll")) != "managed-assembly") return 6;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "fr", "resources.dll")) != "satellite-assembly") return 7;
             if (Directory.Exists(Path.Combine(runtimeTarget, "Extension"))) return 8;

@@ -218,4 +218,14 @@ assert.ok(returned.includes("actual local file contents"));
 assert.ok(statusNodes[0].textContent.includes("confirmed in the conversation"));
 assert.equal(composer.innerText, "", "The result should not remain stuck in the composer.");
 
-console.log("EMPTY1 result delivery waits for generation and confirms the returned message.");
+// The programmatically submitted result is a trusted continuation turn.
+// ChatGPT must be able to respond with another local request.
+messages.push(message("assistant",
+  '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\next-step.txt"}]]'));
+intervals[0]();
+assert.equal(sent.filter(item => item.type === "EMPTY1_TOOL").length, 2,
+  "A new assistant response following the returned tool result must be eligible for the next tool call.");
+assert.equal(sent.filter(item => item.type === "EMPTY1_TOOL")[1].command.path,
+  "D:\\AI\\next-step.txt");
+
+console.log("EMPTY1 result delivery, continuation turns, and chained tool requests pass.");

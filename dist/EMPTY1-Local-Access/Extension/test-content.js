@@ -77,7 +77,13 @@ messages.push(message("assistant",'[[EMPTY1_READ D:\\old\\delayed.txt]]'));
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,0,"Late-loaded history must be baselined, not executed");
 
-// A genuine click on ChatGPT Send is paired with the new user message content.
+// A blank Send/form event cannot authorize arbitrary later transcript nodes.
+listeners.click[0]({target:sendButton});
+listeners.submit[0]({target:{contains(node){return node===composer;}}});
+assert.equal(window.__EMPTY1_TEST_PENDING__().length,0,
+  "Blank submit events must not create pending authorizations.");
+
+ // A genuine click on ChatGPT Send is paired with the new user message content.
 composer.innerText="Read the requested file";
 composer.textContent=composer.innerText;
 listeners.click[0]({target:sendButton});
@@ -229,4 +235,12 @@ assert.equal(forwarded.length,8);
 assert.equal(forwarded[6].command.path,"D:\\first.txt");
 assert.equal(forwarded[7].command.path,"D:\\second.txt");
 
-console.log("EMPTY1 submission matching, route, JSON-boundary, and queued command tests passed.");
+// React may replace the assistant message node while retaining the same marker.
+// The same operation must not execute twice during one submitted user turn.
+const rerenderedAssistant = message("assistant", queuedAssistant.innerText);
+messages.push(rerenderedAssistant);
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,8,
+  "Replacing an assistant DOM node must not execute the same command twice.");
+
+console.log("EMPTY1 submission matching, route, JSON-boundary, queued command, and rerender deduplication tests passed.");

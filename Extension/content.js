@@ -298,15 +298,28 @@
     return null;
   }
 
+  function isNewConversationRouteTransition(previousPath, nextPath) {
+    // Standard chats use /c/<id>; custom-GPT chats use
+    // /g/<gpt-id>/c/<id>. In both cases, the new conversation path is the
+    // previous non-conversation route followed by /c/<id>.
+    const conversationMarker = nextPath.indexOf("/c/");
+    if (conversationMarker < 0) return false;
+    const nextBase = nextPath.slice(0, conversationMarker).replace(/\/+$/, "");
+    const previousBase = previousPath === "/"
+      ? ""
+      : previousPath.replace(/\/+$/, "");
+    return nextBase === previousBase;
+  }
+
   function scanMessages() {
     const currentPath = new URL(location.href).pathname;
     if (activeConversation !== currentPath) {
       const previousPath = activeConversation;
       const nextPath = currentPath;
-      const newConversationWasCreated = previousPath === "/" && /^\/c\//.test(nextPath);
+      const newConversationWasCreated = isNewConversationRouteTransition(previousPath, nextPath);
       const routeMessages = Array.from(document.querySelectorAll(messageSelector));
       if (newConversationWasCreated) {
-        // ChatGPT changes "/" to "/c/<id>" after accepting the first submitted message.
+        // ChatGPT assigns a conversation ID after accepting the first submitted message.
         for (const submission of pendingSubmissions) submission.href = currentPath;
 
         // If the user node and assistant placeholder arrive in one DOM update,

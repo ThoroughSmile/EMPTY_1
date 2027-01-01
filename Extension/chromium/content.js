@@ -8,13 +8,16 @@
   const knownUsers = new WeakSet();
   const baselineAssistants = new WeakSet();
   const processedByMessage = new WeakMap();
+  const activeTurnCommandKeys = new Set();
   const pendingSubmissions = [];
   const commandQueue = [];
   let commandInFlight = false;
+  let overflowQueuedForTurn = false;
   let activeUser = null;
   let activeUserText = "";
   let activeConversation = new URL(location.href).pathname;
   let statusElement = null;
+  let statusTimer = null;
   let hostReady = false;
 
   function roleOf(node) {
@@ -36,16 +39,27 @@
       statusElement.setAttribute("role", "status");
       statusElement.setAttribute("aria-live", "polite");
       Object.assign(statusElement.style, {
-        position: "fixed", right: "14px", bottom: "14px", zIndex: "2147483647",
-        maxWidth: "390px", padding: "10px 14px", borderRadius: "8px",
+        position: "fixed", top: "12px", right: "12px", zIndex: "2147483647",
+        maxWidth: "320px", padding: "8px 12px", borderRadius: "8px",
         background: "#202124", color: "#fff", font: "12px/1.45 sans-serif",
-        boxShadow: "0 3px 18px rgba(0,0,0,.35)", opacity: ".97",
+        boxShadow: "0 3px 18px rgba(0,0,0,.28)", opacity: ".97",
         pointerEvents: "none", whiteSpace: "pre-wrap", borderLeft: "4px solid #d69e2e"
       });
       document.body?.appendChild(statusElement);
     }
+    const currentElement = statusElement;
     statusElement.textContent = "EMPTY1 · " + message;
     statusElement.style.borderLeftColor = isError ? "#e05252" : (hostReady ? "#38a169" : "#d69e2e");
+
+    // Status is a transient toast, not a permanent overlay. A new status replaces
+    // the previous timer; errors remain visible slightly longer for diagnosis.
+    if (statusTimer !== null) clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      if (statusElement !== currentElement) return;
+      currentElement.remove();
+      statusElement = null;
+      statusTimer = null;
+    }, isError ? 8000 : 4200);
   }
 
   function findComposer() {
@@ -76,11 +90,13 @@
       }) || null;
   }
 
-  function armSubmission(source, allowEmpty = false) {
+  function armSubmission(source) {
     const composer = findComposer();
     if (!composer) return;
     const text = normalizeText(composerText(composer));
-    if (!text && !allowEmpty) return;
+    // A blank Send click is not proof of a newly submitted prompt. Allowing an
+    // empty pending submission could accidentally authorize lazy-loaded history.
+    if (!text) return;
 
     const now = Date.now();
     const conversation = new URL(location.href).pathname;
@@ -108,7 +124,7 @@
       button.getAttribute?.("data-testid")
     ].filter(Boolean).join(" ").toLowerCase();
     if (description.includes("send"))
-      armSubmission("send-button", true);
+      armSubmission("send-button");
   }
 
   function onDocumentKeyDown(event) {
@@ -122,7 +138,7 @@
   function onDocumentSubmit(event) {
     const composer = findComposer();
     if (composer && (event.target === composer || event.target?.contains?.(composer)))
-      armSubmission("form-submit", true);
+      armSubmission("form-submit");
   }
 
   function checkHost() {
@@ -253,6 +269,32 @@
     return actual.length >= 8 && submission.text.includes(actual);
   }
 
+  function findSendAuthorizedUser(submissions, unseenUsers, users, knownUsers, messages, now) {
+    // ChatGPT can render the submitted bubble with labels/formatting that differ
+    // from the editor's text. If exact matching fails, accept only the newest
+    // transcript user node, and only shortly after a real non-empty Send/Enter
+    // event. Older/lazy-loaded history cannot satisfy this fallback.
+    if (!unseenUsers.length || !users.length) return null;
+    const candidate = users[users.length - 1];
+    if (!unseenUsers.includes(candidate)) return null;
+
+    let latestKnownIndex = -1;
+    for (let i = 0; i < messages.length; i++) {
+      if (roleOf(messages[i]) === "user" && knownUsers.has(messages[i]))
+        latestKnownIndex = i;
+    }
+    if (messages.indexOf(candidate) <= latestKnownIndex) return null;
+
+    for (let i = submissions.length - 1; i >= 0; i--) {
+      const submission = submissions[i];
+      if (submission.href !== new URL(location.href).pathname) continue;
+      const age = now - submission.time;
+      if (age < 0 || age > 10000) continue;
+      return { submissionIndex: i, userNode: candidate };
+    }
+    return null;
+  }
+
   function scanMessages() {
     const currentPath = new URL(location.href).pathname;
     if (activeConversation !== currentPath) {
@@ -299,6 +341,8 @@
         pendingSubmissions.length = 0;
         activeUser = null;
         activeUserText = "";
+        activeTurnCommandKeys.clear();
+        overflowQueuedForTurn = false;
       }
       activeConversation = currentPath;
       const activeUserIndexAtRoute = activeUser ? routeMessages.indexOf(activeUser) : -1;
@@ -336,11 +380,22 @@
       }
     }
 
+    if (!matchedUser) {
+      const fallback = findSendAuthorizedUser(
+        pendingSubmissions, unseenUsers, users, knownUsers, messages, now);
+      if (fallback) {
+        matchedSubmission = fallback.submissionIndex;
+        matchedUser = fallback.userNode;
+      }
+    }
+
     if (matchedUser) {
       pendingSubmissions.splice(matchedSubmission, 1);
       for (const node of unseenUsers) knownUsers.add(node);
       activeUser = matchedUser;
       activeUserText = normalizeText(activeUser.innerText || activeUser.textContent || "");
+      activeTurnCommandKeys.clear();
+      overflowQueuedForTurn = false;
       const activeIndex = messages.indexOf(activeUser);
       for (let i = 0; i < activeIndex; i++) {
         if (roleOf(messages[i]) === "assistant") baselineAssistants.add(messages[i]);
@@ -393,8 +448,9 @@
 
       const text = node.innerText || node.textContent || "";
       for (const item of parseCommands(text)) {
-        if (processed.has(item.key)) continue;
+        if (processed.has(item.key) || activeTurnCommandKeys.has(item.key)) continue;
         processed.add(item.key);
+        activeTurnCommandKeys.add(item.key);
         execute(item.command);
       }
     }
@@ -402,8 +458,15 @@
 
   function execute(command) {
     if (commandQueue.length >= 20) {
-      setStatus("Too many EMPTY1 requests were queued in one assistant response. Remaining requests were rejected.", true);
-      commandQueue.length = 0;
+      if (!overflowQueuedForTurn) {
+        overflowQueuedForTurn = true;
+        commandQueue.push({
+          error: "Too many EMPTY1 requests were included in one assistant response. The extra request was rejected; earlier queued requests were preserved.",
+          conversationPath: new URL(location.href).pathname
+        });
+        setStatus("Tool request limit reached. Extra request will be reported to ChatGPT.", true);
+        drainCommandQueue();
+      }
       return;
     }
 
@@ -419,7 +482,7 @@
 
     const entry = commandQueue.shift();
     const command = entry.command;
-    const action = String(command.action || "").toLowerCase();
+    const action = String(command?.action || "validation").toLowerCase();
     const pathActions = ["read", "list", "search", "write", "create", "update", "replace", "edit", "patch", "copy", "move", "delete", "mkdir"];
 
     const complete = delivered => {
@@ -431,21 +494,6 @@
       }
     };
 
-    if (entry.conversationPath !== new URL(location.href).pathname) {
-      setStatus("Queued EMPTY1 request was not run because the conversation changed.", true);
-      complete(false);
-      return;
-    }
-
-    if (pathActions.includes(action) && !command.path) {
-      setStatus("Request is missing its path. Nothing was run.", true);
-      complete(true);
-      return;
-    }
-
-    commandInFlight = true;
-    setStatus("Detected " + action + " request. Contacting Windows…");
-
     const returnResult = (payload, isError = false) => {
       if (isError) setStatus(payload, true);
       if (window.__EMPTY1_TEST_MODE__) {
@@ -454,6 +502,33 @@
       }
       submitResult(payload, entry.conversationPath, complete);
     };
+
+    if (entry.conversationPath !== new URL(location.href).pathname) {
+      setStatus("Queued EMPTY1 request was not run because the conversation changed.", true);
+      complete(false);
+      return;
+    }
+
+    if (entry.error) {
+      returnResult([
+        "[EMPTY1 TOOL RESULT]",
+        "Operation: request validation",
+        entry.error
+      ].join("\n"), true);
+      return;
+    }
+
+    if (pathActions.includes(action) && !command.path) {
+      returnResult([
+        "[EMPTY1 TOOL RESULT]",
+        "Operation: " + action,
+        "Request rejected: a non-empty absolute path is required. Nothing was run."
+      ].join("\n"), true);
+      return;
+    }
+
+    commandInFlight = true;
+    setStatus("Detected " + action + " request. Contacting Windows…");
 
     try {
       chrome.runtime.sendMessage({ type: "EMPTY1_TOOL", command }, response => {

@@ -161,7 +161,7 @@ intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2,
   "An unmatched pending Send must block new assistant placeholders");
 const realNow = Date.now;
-Date.now = () => realNow() + 31001;
+Date.now = () => realNow() + 61001;
 intervals[0]();
 Date.now = realNow;
 intervals[0]();

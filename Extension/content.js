@@ -4,31 +4,28 @@
 
   const toolPattern = /\[\[EMPTY1_TOOL\s+([\s\S]*?)\s*\]\]/g;
   const readPattern = /\[\[EMPTY1_READ\s+([^\]\r\n]+?)\s*\]\]/g;
-  const messageSelector = '[data-message-author-role]';
-  const processedByMessage = new WeakMap();
-  const knownUsers = new WeakSet();
+  const assistantSelector = '[data-message-author-role="assistant"]';
   const baselineAssistants = new WeakSet();
-  let latestNewUserMessage = null;
+  const processedByMessage = new WeakMap();
+  let statusElement = null;
 
-  function roleOf(node) {
-    return node?.getAttribute?.("data-message-author-role") ||
-      node?.dataset?.messageAuthorRole || "";
-  }
-
-  function toast(message) {
-    const old = document.getElementById("empty1-reader-toast");
-    if (old) old.remove();
-    const el = document.createElement("div");
-    el.id = "empty1-reader-toast";
-    el.textContent = message;
-    Object.assign(el.style, {
-      position: "fixed", right: "18px", bottom: "18px", zIndex: "2147483647",
-      maxWidth: "420px", padding: "12px 16px", borderRadius: "8px",
-      background: "#202124", color: "#fff", font: "13px/1.4 sans-serif",
-      boxShadow: "0 3px 18px rgba(0,0,0,.35)"
-    });
-    document.body?.appendChild(el);
-    setTimeout(() => el.remove(), 7000);
+  function setStatus(message, isError = false) {
+    if (!statusElement || !statusElement.isConnected) {
+      statusElement = document.createElement("div");
+      statusElement.id = "empty1-live-status";
+      statusElement.setAttribute("role", "status");
+      statusElement.setAttribute("aria-live", "polite");
+      Object.assign(statusElement.style, {
+        position: "fixed", right: "14px", bottom: "14px", zIndex: "2147483647",
+        maxWidth: "360px", padding: "10px 14px", borderRadius: "8px",
+        background: "#202124", color: "#fff", font: "12px/1.45 sans-serif",
+        boxShadow: "0 3px 18px rgba(0,0,0,.35)", opacity: ".96",
+        pointerEvents: "none", whiteSpace: "pre-wrap"
+      });
+      document.body?.appendChild(statusElement);
+    }
+    statusElement.textContent = "EMPTY1 · " + message;
+    statusElement.style.borderLeft = isError ? "4px solid #e05252" : "4px solid #38a169";
   }
 
   function parseCommands(text) {
@@ -40,7 +37,7 @@
           commands.push({ key: "tool:" + match[1].trim(), command });
       } catch (error) {
         console.error("[EMPTY1] Invalid development-tool request JSON:", error);
-        toast("EMPTY1 found an invalid tool request. No operation was run.");
+        setStatus("Malformed tool request; nothing was run.", true);
       }
     }
     for (const match of text.matchAll(readPattern)) {
@@ -62,32 +59,19 @@
     return commands;
   }
 
-  function scanMessages() {
-    const messages = Array.from(document.querySelectorAll(messageSelector));
-    const users = messages.filter(node => roleOf(node) === "user");
-    const lastUser = users[users.length - 1] || null;
-
-    // A message node is the identity of a submission. Do not depend on send-button
-    // labels, form events, composer text, or the text being populated synchronously.
-    // The last user node is used so history lazily inserted above the conversation
-    // cannot activate old assistant messages.
-    if (lastUser && !knownUsers.has(lastUser)) {
-      // Newly inserted older history nodes are not the active submission.
-      for (const node of users) {
-        if (node !== lastUser && !knownUsers.has(node)) knownUsers.add(node);
-      }
-      knownUsers.add(lastUser);
-      latestNewUserMessage = lastUser;
-      toast("EMPTY1 detected the new user message; watching the assistant response.");
+  function scanAssistantMessages() {
+    const assistants = Array.from(document.querySelectorAll(assistantSelector));
+    let lastBaselineIndex = -1;
+    for (let i = 0; i < assistants.length; i++) {
+      if (baselineAssistants.has(assistants[i])) lastBaselineIndex = i;
     }
 
-    if (!latestNewUserMessage) return;
-    const userIndex = messages.indexOf(latestNewUserMessage);
-    if (userIndex < 0) return;
-
-    for (let i = userIndex + 1; i < messages.length; i++) {
-      const node = messages[i];
-      if (roleOf(node) !== "assistant" || baselineAssistants.has(node)) continue;
+    // The existing assistant transcript is a fixed baseline. Only assistant
+    // message elements created after the last baseline element can be live replies.
+    // This avoids dependencies on ChatGPT's send events, composer text, or user DOM.
+    for (let i = lastBaselineIndex + 1; i < assistants.length; i++) {
+      const node = assistants[i];
+      if (baselineAssistants.has(node)) continue;
 
       let processed = processedByMessage.get(node);
       if (!processed) {
@@ -108,25 +92,28 @@
     const action = String(command.action || "").toLowerCase();
     const pathActions = ["read", "list", "search", "write", "create", "replace", "edit", "patch", "copy", "move", "delete", "mkdir"];
     if (pathActions.includes(action) && !command.path) {
-      toast("EMPTY1 request is missing its path. No operation was run.");
+      setStatus("Request missing path; nothing was run.", true);
       return;
     }
 
-    toast("EMPTY1 detected a " + action + " request; contacting the Windows service…");
+    setStatus("Detected " + action + " request. Contacting Windows service…");
     try {
       chrome.runtime.sendMessage({ type: "EMPTY1_TOOL", command }, response => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
           console.error("[EMPTY1] Extension messaging failed:", lastError.message);
-          toast("EMPTY1 extension error: " + lastError.message);
+          setStatus("Extension background error: " + lastError.message, true);
           return;
         }
         if (!response) {
-          toast("EMPTY1 received no response from the Windows development service.");
+          setStatus("No response from extension background service.", true);
           return;
         }
-        if (response.ok === false && response.error)
-          toast("EMPTY1 Windows service error: " + response.error);
+        if (response.ok === false && response.error) {
+          setStatus("Windows service error: " + response.error, true);
+        } else {
+          setStatus("Windows service completed " + action + ". Returning result to chat…");
+        }
 
         const payload = [
           "[EMPTY1 TOOL RESULT]",
@@ -138,13 +125,12 @@
       });
     } catch (error) {
       console.error("[EMPTY1] Could not send the tool request:", error);
-      toast("EMPTY1 could not contact its extension background service: " + error.message);
+      setStatus("Could not contact extension background service: " + error.message, true);
     }
   }
 
   function findSendButton() {
-    const candidates = Array.from(document.querySelectorAll("button"));
-    return candidates.find(button => {
+    return Array.from(document.querySelectorAll("button")).find(button => {
       const description = [
         button.getAttribute?.("aria-label"),
         button.getAttribute?.("title"),
@@ -163,7 +149,7 @@
         document.querySelector("textarea");
       if (!composer) {
         if (Date.now() < deadline) return setTimeout(attempt, 350);
-        toast("The operation completed, but ChatGPT's message box was not found.");
+        setStatus("Read completed, but ChatGPT's message box was not found.", true);
         return;
       }
 
@@ -172,7 +158,7 @@
         : (composer.innerText || composer.textContent || "").trim();
       if (current) {
         if (Date.now() < deadline) return setTimeout(attempt, 500);
-        toast("The operation completed. The message box contains a draft; result was not sent.");
+        setStatus("Read completed, but the message box contains a draft. Result not sent.", true);
         return;
       }
 
@@ -193,28 +179,24 @@
       setTimeout(() => {
         const sendButton = findSendButton();
         if (!sendButton || sendButton.disabled) {
-          toast("The tool result is ready in the message box. Press Send to return it to ChatGPT.");
+          setStatus("Result is in the message box; send it to continue.", true);
           return;
         }
         sendButton.click();
-        toast("EMPTY1 tool result returned to ChatGPT.");
+        setStatus("Result sent back to ChatGPT.");
       }, 500);
     }
     attempt();
   }
 
-  // Baseline only the messages that exist when the extension loads. New assistant
-  // message nodes after a newly inserted user message are eligible; old history is not.
-  for (const node of document.querySelectorAll(messageSelector)) {
-    const role = roleOf(node);
-    if (role === "user") knownUsers.add(node);
-    if (role === "assistant") baselineAssistants.add(node);
-  }
+  // Capture current transcript identities. Historical markers in these elements
+  // are never interpreted as live commands on initial load or page refresh.
+  for (const node of document.querySelectorAll(assistantSelector)) baselineAssistants.add(node);
 
-  const observer = new MutationObserver(scanMessages);
+  const observer = new MutationObserver(scanAssistantMessages);
   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-  window.setInterval(scanMessages, 250);
+  window.setInterval(scanAssistantMessages, 200);
 
   console.info("[EMPTY1] Development bridge loaded on ChatGPT:", location.href);
-  toast("EMPTY1 is connected to this ChatGPT tab.");
+  setStatus("Connected · watching new assistant replies.");
 })();

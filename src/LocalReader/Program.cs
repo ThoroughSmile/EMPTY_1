@@ -3049,6 +3049,20 @@ internal static class DevelopmentToolsSelfTest
             if (!list.Ok || list.Items is null || !list.Items.Any(item => item.Contains("sample.txt", StringComparison.Ordinal))) return 24;
             var search = DevelopmentTools.Execute(new Request { Action = "search", Path = root, Query = "beta" });
             if (!search.Ok || search.Matches is null || search.Matches.Length != 1) return 25;
+                var missingBackground = DevelopmentTools.Execute(new Request
+                {
+                    Action = "start",
+                    FileName = Path.Combine(root, "missing-EMPTY1-child.exe"),
+                    WorkingDirectory = root,
+                    TimeoutMs = 5000
+                });
+                if (missingBackground.Ok ||
+                    !(missingBackground.Error ?? "").Contains("Could not start the background process", StringComparison.OrdinalIgnoreCase))
+                {
+                    WriteDiagnostic("A missing background child executable was not reported as a startup failure: " + missingBackground.Error);
+                    return 95;
+                }
+
                 var background = DevelopmentTools.Execute(new Request
                 {
                     Action = "start",

@@ -1002,7 +1002,7 @@ internal static class SelfTest
             if (!SetupForm.IsRegistrationReplaceable(false, null, null)) return 86;
             if (!SetupForm.IsRegistrationReplaceable(true, @"C:\EMPTY1\native-host.json", @"C:\EMPTY1\native-host.json")) return 87;
             if (SetupForm.IsRegistrationReplaceable(true, null, @"C:\EMPTY1\native-host.json")) return 88;
-            if (SetupForm.IsRegistrationReplaceable(true, @"C:\OtherHost\native-host.json", @"C:\EMPTY1\native-host.json")) return 89;
+            if (SetupForm.IsRegistrationReplaceable(true, @"C:\OtherHost\native-host.json", @"C:\EMPTY1\native-host.json")) return 90;
 
             string installSource = Path.Combine(root, "install-source");
             Directory.CreateDirectory(Path.Combine(installSource, "fr"));
@@ -2600,7 +2600,7 @@ internal static class DevelopmentToolsSelfTest
                     Path = topLevelLink,
                     DestinationPath = rejectedCopy
                 });
-                if (rejected.Ok || Directory.Exists(rejectedCopy)) return 85;
+                if (rejected.Ok || Directory.Exists(rejectedCopy)) return 91;
                 if (WorkspacePolicy.IsWithin(Path.Combine(linkPath, "..", "escaped.txt"), root)) return 44;
                 string traversalPath = Path.Combine(linkPath, "..", "escaped.txt");
                 var rawTouched = WorkspacePolicy.TouchedPaths(new Request { Action = "read", Path = traversalPath });

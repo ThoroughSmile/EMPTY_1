@@ -209,4 +209,24 @@ intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,6);
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL")[5].command.path,"D:\\AI\\[model].txt");
 
-console.log("EMPTY1 submission-matched detection, route, and JSON-boundary tests passed.");
+// Multiple markers in one assistant message must be forwarded in order, not
+// raced against the same ChatGPT composer.
+messages.length=0;
+context.location.href="https://chatgpt.com/c/queued-tools-test";
+intervals[0]();
+composer.innerText="Perform two local checks";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+messages.push(message("user","Perform two local checks"));
+intervals[0]();
+const queuedAssistant = message("assistant",
+  '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\first.txt"}]]\n' +
+  '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\second.txt"}]]');
+messages.push(queuedAssistant);
+intervals[0]();
+const forwarded = sent.filter(x=>x.type==="EMPTY1_TOOL");
+assert.equal(forwarded.length,8);
+assert.equal(forwarded[6].command.path,"D:\\first.txt");
+assert.equal(forwarded[7].command.path,"D:\\second.txt");
+
+console.log("EMPTY1 submission matching, route, JSON-boundary, and queued command tests passed.");

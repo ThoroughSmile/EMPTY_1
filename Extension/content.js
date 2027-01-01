@@ -425,7 +425,10 @@
     const complete = delivered => {
       commandInFlight = false;
       if (!delivered) commandQueue.length = 0;
-      if (commandQueue.length) setTimeout(drainCommandQueue, 0);
+      if (commandQueue.length) {
+        if (window.__EMPTY1_TEST_MODE__) drainCommandQueue();
+        else setTimeout(drainCommandQueue, 0);
+      }
     };
 
     if (entry.conversationPath !== new URL(location.href).pathname) {

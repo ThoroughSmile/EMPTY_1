@@ -1691,10 +1691,18 @@ internal static class ProcessSupervisor
         string statePath = Path.Combine(directory, "state.json");
         DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
         Request? request = null;
+        string? scheduledTaskName = null;
         try
         {
             request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions)
                 ?? throw new InvalidDataException("Invalid background process request.");
+
+            // Disarm the one-time scheduled trigger immediately after its
+            // manually requested launch begins, then retry cleanup on exit.
+            scheduledTaskName = request.ScheduledTaskName;
+            if (!string.IsNullOrWhiteSpace(scheduledTaskName))
+                DetachedProcessLauncher.DeleteScheduledTask(scheduledTaskName);
+
             string executable = request.FileName ?? request.Path ?? throw new InvalidDataException("Missing executable.");
             string workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
                 ? Environment.CurrentDirectory
@@ -1753,8 +1761,8 @@ internal static class ProcessSupervisor
         }
         finally
         {
-            if (!string.IsNullOrWhiteSpace(request?.ScheduledTaskName))
-                DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName);
+            if (!string.IsNullOrWhiteSpace(scheduledTaskName))
+                DetachedProcessLauncher.DeleteScheduledTask(scheduledTaskName);
         }
     }
 

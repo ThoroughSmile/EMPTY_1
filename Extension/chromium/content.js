@@ -91,6 +91,12 @@
     setStatus("ChatGPT send action detected. Matching the new user message…");
   }
 
+  if (window.__EMPTY1_TEST_MODE__) {
+    window.__EMPTY1_TEST_PENDING__ = () => pendingSubmissions.map(item => ({
+      text: item.text, href: item.href, time: item.time, source: item.source
+    }));
+  }
+
   function onDocumentClick(event) {
     const button = event.target?.closest?.("button");
     if (!button || button.disabled) return;

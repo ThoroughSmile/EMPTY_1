@@ -45,7 +45,7 @@ const document = {
 class FakeMutationObserver { constructor(callback){this.callback=callback;} observe(){} }
 class FakeInputEvent {}
 class FakeTextArea {}
-const window = {setInterval(callback){intervals.push(callback);return intervals.length;}};
+const window = {__EMPTY1_TEST_MODE__:true,setInterval(callback){intervals.push(callback);return intervals.length;}};
 const chrome = {runtime:{
   lastError:null,
   sendMessage(request,callback){
@@ -81,7 +81,12 @@ assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,0,"Late-loaded histor
 composer.innerText="Read the requested file";
 composer.textContent=composer.innerText;
 listeners.click[0]({target:sendButton});
+const pendingAfterFirstClick = window.__EMPTY1_TEST_PENDING__();
 listeners.click[0]({target:sendButton}); // Duplicate click event for the same submitted prompt.
+const pendingAfterDuplicateClick = window.__EMPTY1_TEST_PENDING__();
+assert.equal(pendingAfterFirstClick.length,1,"First Send click should create exactly one pending submission");
+assert.equal(pendingAfterDuplicateClick.length,1,
+  "A second Send event for the same prompt should not create a second pending submission");
 const newUser=message("user","Read the requested file");
 messages.push(newUser);
 intervals[0]();

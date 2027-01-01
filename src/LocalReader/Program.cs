@@ -1430,11 +1430,24 @@ internal static class WorkspacePolicy
         try
         {
             using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey, false);
-            bool enabled = key?.GetValue("RestrictToWorkspace", 0) is int flag && flag == 1;
-            string folder = key?.GetValue("WorkspacePath") as string ?? "";
+            if (key is null) return (false, "");
+
+            object? storedRestriction = key.GetValue("RestrictToWorkspace", 0);
+            bool enabled = storedRestriction switch
+            {
+                int flag => flag != 0,
+                null => false,
+                _ => true
+            };
+            string folder = key.GetValue("WorkspacePath") as string ?? "";
             return (enabled, folder);
         }
-        catch { return (false, ""); }
+        catch
+        {
+            // A missing key is the normal unrestricted default. An unreadable
+            // existing setting must not silently disable a saved restriction.
+            return (true, "");
+        }
     }
 
     public static void Save(bool restricted, string folder)

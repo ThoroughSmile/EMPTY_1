@@ -1045,6 +1045,12 @@ internal static class SelfTest
                 if (DetachedProcessLauncher.GetProcessId(startingState.RootElement) != 0) return 203;
             using (var runningState = JsonDocument.Parse("{\"Status\":\"running\",\"ProcessId\":1234}"))
                 if (DetachedProcessLauncher.GetProcessId(runningState.RootElement) != 1234) return 204;
+            if (!DetachedProcessLauncher.IsStartedStatus("running") ||
+                !DetachedProcessLauncher.IsStartedStatus("completed") ||
+                !DetachedProcessLauncher.IsStartedStatus("timedOut") ||
+                !DetachedProcessLauncher.IsStartedStatus("stopped") ||
+                DetachedProcessLauncher.IsStartedStatus("starting") ||
+                DetachedProcessLauncher.IsStartedStatus("failed")) return 205;
             if (!SetupForm.IsOwnedRegistrationPath(@"C:\EMPTY1\native-host.json", @"c:\empty1\native-host.json")) return 65;
             if (SetupForm.IsOwnedRegistrationPath(@"C:\OtherHost\native-host.json", @"C:\EMPTY1\native-host.json")) return 66;
             if (SetupForm.IsOwnedRegistrationPath(null, @"C:\EMPTY1\native-host.json")) return 67;

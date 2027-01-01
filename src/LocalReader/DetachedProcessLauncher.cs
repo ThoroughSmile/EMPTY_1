@@ -279,9 +279,8 @@ internal static class DetachedProcessLauncher
                 throw new InvalidOperationException("The scheduled EMPTY1 supervisor failed: " +
                     (startup.Error ?? "Unknown worker error."));
 
-            if (!string.Equals(startup.Status, "running", StringComparison.OrdinalIgnoreCase) ||
-                startup.ProcessId <= 0)
-                throw new InvalidOperationException("The scheduled EMPTY1 supervisor did not publish a valid running process ID.");
+            if (!IsStartedStatus(startup.Status) || startup.ProcessId <= 0)
+                throw new InvalidOperationException("The scheduled EMPTY1 supervisor did not publish a valid child process ID.");
 
             return startup.ProcessId;
         }
@@ -367,7 +366,7 @@ internal static class DetachedProcessLauncher
                         : null;
                     int processId = GetProcessId(state.RootElement);
 
-                    if (string.Equals(status, "running", StringComparison.OrdinalIgnoreCase) ||
+                    if (IsStartedStatus(status) ||
                         string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase))
                         return (status, error, processId);
                 }
@@ -379,6 +378,14 @@ internal static class DetachedProcessLauncher
         }
 
         return (null, null, 0);
+    }
+
+    internal static bool IsStartedStatus(string? status)
+    {
+        return string.Equals(status, "running", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "completed", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "timedOut", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(status, "stopped", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static int GetProcessId(JsonElement state)

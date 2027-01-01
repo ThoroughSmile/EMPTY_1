@@ -1332,6 +1332,11 @@ internal static class SelfTest
                 WriteDiagnostic("Native host background-process integration test returned code " + backgroundTest + ".");
                 return backgroundTest;
             }
+            if (ElevatedRunner.StartupWaitTimeoutMs(new Request { Action = "start", TimeoutMs = 0 }) != 60_000) return 96;
+            if (ElevatedRunner.StartupWaitTimeoutMs(new Request { Action = "run", Background = true, TimeoutMs = 0 }) != 60_000) return 97;
+            if (ElevatedRunner.StartupWaitTimeoutMs(new Request { Action = "write", TimeoutMs = 0 }) != 60_000) return 98;
+            if (ElevatedRunner.StartupWaitTimeoutMs(new Request { Action = "run", TimeoutMs = 0 }) != 1000) return 99;
+
             string elevationRequestPath = Path.Combine(root, "elevation.request.json");
             if (ElevatedRunner.ResponsePathFor(elevationRequestPath) != Path.Combine(root, "elevation.request.response.json"))
             {
@@ -2521,7 +2526,7 @@ internal static class ElevatedRunner
             };
             using var process = Process.Start(start);
             if (process is null) return Response.Fail("Windows did not start the elevated EMPTY1 worker.");
-            int timeout = Math.Clamp(request.TimeoutMs ?? 60_000, 1000, 600_000);
+            int timeout = StartupWaitTimeoutMs(request);
             if (!process.WaitForExit(timeout + 15_000))
             {
                 try { process.Kill(true); } catch { }
@@ -2545,6 +2550,18 @@ internal static class ElevatedRunner
             try { if (File.Exists(requestPath)) File.Delete(requestPath); } catch { }
             try { if (File.Exists(responsePath)) File.Delete(responsePath); } catch { }
         }
+    }
+
+    internal static int StartupWaitTimeoutMs(Request request)
+    {
+        string action = (request.Action ?? "").Trim().ToLowerInvariant();
+        if (request.Background || action == "start" ||
+            action is not ("run" or "build" or "test" or "debug"))
+            return 60_000;
+
+        // The foreground child timeout is enforced by RunAndCapture. The UAC
+        // wrapper needs only a small exit grace beyond that value.
+        return Math.Clamp(request.TimeoutMs ?? 60_000, 1000, 600_000);
     }
 
     internal static string ResponsePathFor(string requestPath) =>

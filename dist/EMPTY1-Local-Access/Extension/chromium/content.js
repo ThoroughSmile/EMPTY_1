@@ -15,6 +15,7 @@
   let overflowQueuedForTurn = false;
   let activeUser = null;
   let activeUserText = "";
+  let activeAssistantNodesAtSend = new Set();
   let activeConversation = new URL(location.href).pathname;
   let statusElement = null;
   let statusTimer = null;
@@ -334,7 +335,7 @@
               href: currentPath,
               time: Date.now(),
               source: "route-transition",
-              assistantNodesAtSend: new Set(routeMessages.filter(node => roleOf(node) === "assistant"))
+              assistantNodesAtSend: activeAssistantNodesAtSend
             });
             activeUser = null;
             activeUserText = "";
@@ -344,6 +345,7 @@
         pendingSubmissions.length = 0;
         activeUser = null;
         activeUserText = "";
+        activeAssistantNodesAtSend = new Set();
         activeTurnCommandKeys.clear();
         overflowQueuedForTurn = false;
       }
@@ -379,8 +381,19 @@
     const now = Date.now();
 
     for (let i = pendingSubmissions.length - 1; i >= 0; i--) {
-      if (now - pendingSubmissions[i].time > 30000 || pendingSubmissions[i].href !== currentPath)
+      const submission = pendingSubmissions[i];
+      if (now - submission.time > 30000 || submission.href !== currentPath) {
+        // A Send that was never paired with a user bubble must never authorize
+        // assistant content that appeared while it was pending, even after its
+        // timeout expires and the previous active user turn still exists.
+        const existedAtSend = submission.assistantNodesAtSend || new Set();
+        for (const node of messages) {
+          if (roleOf(node) === "assistant" && !existedAtSend.has(node))
+            baselineAssistants.add(node);
+        }
         pendingSubmissions.splice(i, 1);
+        setStatus("A submitted message was not matched to a new chat bubble. No local request was run.", true);
+      }
     }
 
     let matchedSubmission = null;
@@ -411,14 +424,13 @@
       for (const node of unseenUsers) knownUsers.add(node);
       activeUser = matchedUser;
       activeUserText = normalizeText(activeUser.innerText || activeUser.textContent || "");
+      activeAssistantNodesAtSend = matchedSubmissionDetails?.assistantNodesAtSend || new Set();
       activeTurnCommandKeys.clear();
       overflowQueuedForTurn = false;
-      const activeIndex = messages.indexOf(activeUser);
-      for (let i = 0; i < activeIndex; i++) {
-        if (roleOf(messages[i]) === "assistant" &&
-            matchedSubmissionDetails?.assistantNodesAtSend?.has(messages[i]))
-          baselineAssistants.add(messages[i]);
-      }
+      // Every assistant node already present at the Send event belongs to
+      // prior conversation history, even if React later reuses or reorders it.
+      for (const node of matchedSubmissionDetails?.assistantNodesAtSend || [])
+        baselineAssistants.add(node);
       setStatus("New submitted user message confirmed. Watching its assistant response…");
     } else if (pendingSubmissions.length) {
       // Delayed history inserted above the latest known user is old conversation.
@@ -438,6 +450,7 @@
       if (containsNewTurnAfterActive) {
         activeUser = null;
         activeUserText = "";
+        activeAssistantNodesAtSend = new Set();
         for (const node of messages) {
           if (roleOf(node) === "assistant") baselineAssistants.add(node);
         }
@@ -613,7 +626,7 @@
         composer.textContent = text;
       composer.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
     }
-    return composerText(composer).includes("[EMPTY1 TOOL RESULT]");
+    return normalizeText(composerText(composer)) === normalizeText(text);
   }
 
   function isAssistantGenerating() {
@@ -688,7 +701,8 @@
           return;
         }
 
-        const previousUserCount = document.querySelectorAll('[data-message-author-role="user"]').length;
+        const previousUserNodes = new Set(
+          document.querySelectorAll('[data-message-author-role="user"]'));
         sendButton.click();
 
         const confirmDeadline = Date.now() + 15000;
@@ -698,9 +712,10 @@
             return;
           }
           const users = Array.from(document.querySelectorAll('[data-message-author-role="user"]'));
-          const newest = users[users.length - 1];
-          const visible = newest ? (newest.innerText || newest.textContent || "") : "";
-          if (users.length > previousUserCount && visible.includes("[EMPTY1 TOOL RESULT]")) {
+          const resultWasInserted = users.some(node =>
+            !previousUserNodes.has(node) &&
+            (node.innerText || node.textContent || "").includes("[EMPTY1 TOOL RESULT]"));
+          if (resultWasInserted) {
             finish("Tool result was returned to ChatGPT and confirmed in the conversation.", false, true);
             return;
           }

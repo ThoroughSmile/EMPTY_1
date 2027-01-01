@@ -61,6 +61,10 @@ const sendButton = {
     for (const callback of listeners.click || []) callback({ target: this });
     const submittedText = composer.innerText || composer.textContent || "";
     messages.push(message("user", submittedText));
+    // A distinct user bubble may appear before the confirmation poll. Verify
+    // that the returned result was inserted, not merely that the newest user
+    // message happened to contain the result marker.
+    if (sendClicks === 1) messages.push(message("user", "A separate later user bubble"));
     composer.innerText = "";
     composer.textContent = "";
     if (observerCallback) observerCallback();
@@ -212,7 +216,7 @@ flushTimers();
 
 const users = messages.filter(node => node.getAttribute("data-message-author-role") === "user");
 assert.equal(sendClicks, 1, "The result should be sent exactly once after ChatGPT becomes ready.");
-assert.equal(users.length, 3, "The conversation should contain the original prompt and returned tool result.");
+assert.equal(users.length, 4, "The conversation should contain the original prompt, returned tool result, and later user bubble.");
 const returned = users[2].innerText || users[2].textContent;
 assert.ok(returned.includes("[EMPTY1 TOOL RESULT]"));
 assert.ok(returned.includes("actual local file contents"));

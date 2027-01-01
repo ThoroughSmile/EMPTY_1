@@ -139,6 +139,8 @@ const chrome = {
       sent.push(request);
       if (request.type === "EMPTY1_HEALTHCHECK") {
         callback({ ok: true, content: "ready" });
+      } else if (request.type === "EMPTY1_DIAGNOSTIC") {
+        callback({ ok: true });
       } else if (request.type === "EMPTY1_TOOL") {
         callback({
           ok: true,
@@ -190,7 +192,8 @@ messages.push(message("user", "Old page prompt"));
 messages.push(message("assistant", "Old response"));
 
 vm.runInNewContext(source, context, { filename: "content.js" });
-assert.equal(sent[0].type, "EMPTY1_HEALTHCHECK");
+assert.ok(sent.some(item => item.type === "EMPTY1_HEALTHCHECK"),
+  "The bridge should issue its native-host health check.");
 assert.equal(statusNodes.length, 1);
 
 composer.innerText = "Read D:\\AI\\notes.txt";

@@ -460,6 +460,7 @@ internal sealed class Request
     public bool Background { get; set; }
     public bool RunAsAdmin { get; set; }
     public string? JobId { get; set; }
+    public string? ScheduledTaskName { get; set; }
 }
 internal sealed class Response
 {
@@ -650,13 +651,10 @@ internal static class SelfTest
             // then exchange a length-prefixed request over the inherited standard streams.
             if (!NativeHostProcessTest(root, file)) return 12;
             int backgroundTest = NativeHostBackgroundProcessTest(root);
-            bool detachNotAllowedByRunner = backgroundTest == 155;
-            if (backgroundTest != 0 && !detachNotAllowedByRunner) return backgroundTest;
+            if (backgroundTest != 0) return backgroundTest;
             string elevationRequestPath = Path.Combine(root, "elevation.request.json");
             if (ElevatedRunner.ResponsePathFor(elevationRequestPath) != Path.Combine(root, "elevation.request.response.json")) return 15;
-            int developmentTests = DevelopmentToolsSelfTest.Run(skipBackgroundDetachmentTests: detachNotAllowedByRunner);
-            if (developmentTests != 0) return developmentTests;
-            return detachNotAllowedByRunner ? 155 : 0;
+            return DevelopmentToolsSelfTest.Run();
         }
         catch { return 13; }
         finally { try { Directory.Delete(root, true); } catch { } }
@@ -1374,14 +1372,16 @@ internal static class ProcessSupervisor
         try
         {
             string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate EMPTY1.Reader.exe.");
-            int processId = DetachedProcessLauncher.Start(executable, new[] { "--process-supervisor", requestPath });
+            int processId = DetachedProcessLauncher.Start(executable, new[] { "--process-supervisor", requestPath }, request, requestPath);
             return new Response
             {
                 Ok = true,
                 JobId = id,
-                ProcessId = processId,
+                ProcessId = processId > 0 ? processId : null,
                 ProcessState = "starting",
-                Content = "Background process started outside the browser's native-host job. Use status, output, and stop with this jobId."
+                Content = processId > 0
+                    ? "Background process started outside the browser's native-host job. Use status, output, and stop with this jobId."
+                    : "Background process started through Windows Task Scheduler so it can outlive the one-shot browser native-host process. Use status, output, and stop with this jobId."
             };
         }
         catch (Exception ex)
@@ -1395,9 +1395,10 @@ internal static class ProcessSupervisor
         string directory = Path.GetDirectoryName(requestPath) ?? "";
         string statePath = Path.Combine(directory, "state.json");
         DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
+        Request? request = null;
         try
         {
-            var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions)
+            request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions)
                 ?? throw new InvalidDataException("Invalid background process request.");
             string executable = request.FileName ?? request.Path ?? throw new InvalidDataException("Missing executable.");
             string workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
@@ -1454,6 +1455,11 @@ internal static class ProcessSupervisor
         {
             WriteState(statePath, new JobState { JobId = Path.GetFileName(directory), Status = "failed", Error = ex.Message, FinishedUtc = DateTimeOffset.UtcNow });
             return 1;
+        }
+        finally
+        {
+            if (!string.IsNullOrWhiteSpace(request?.ScheduledTaskName))
+                DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName);
         }
     }
 
@@ -1586,7 +1592,7 @@ internal static class ProcessSupervisor
 
 internal static class DevelopmentToolsSelfTest
 {
-    public static int Run(bool skipBackgroundDetachmentTests = false)
+    public static int Run()
     {
         string root = Path.Combine(Path.GetTempPath(), "EMPTY1-DevTools-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -1603,8 +1609,6 @@ internal static class DevelopmentToolsSelfTest
             if (!list.Ok || list.Items is null || !list.Items.Any(item => item.Contains("sample.txt", StringComparison.Ordinal))) return 24;
             var search = DevelopmentTools.Execute(new Request { Action = "search", Path = root, Query = "beta" });
             if (!search.Ok || search.Matches is null || search.Matches.Length != 1) return 25;
-            if (!skipBackgroundDetachmentTests)
-            {
                 var background = DevelopmentTools.Execute(new Request
                 {
                     Action = "start",
@@ -1651,7 +1655,6 @@ internal static class DevelopmentToolsSelfTest
                     Thread.Sleep(100);
                 }
                 if (stoppedStatus?.ProcessState != "stopped") return 40;
-            }
 
             string copy = Path.Combine(root, "copy.txt");
             if (!DevelopmentTools.Execute(new Request { Action = "copy", Path = source, DestinationPath = copy }).Ok || !File.Exists(copy)) return 26;

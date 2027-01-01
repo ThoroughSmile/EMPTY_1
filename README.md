@@ -40,7 +40,7 @@ Existing conversation history is baselined and ignored. The extension performs a
 | start | Start a detached background process and return a jobId |
 | status / output / stop | Inspect, retrieve output from, or stop a background process |
 
-Program execution accepts an executable in fileName, a separate arguments array, and an optional absolute workingDirectory. Background jobs are detached from the browser's native-host process job and do not inherit its native-messaging pipe handles.
+Program execution accepts an executable in fileName, a separate arguments array, and an optional absolute workingDirectory. Background jobs first attempt to break away from the browser's native-host process job. If Windows denies breakaway, EMPTY1 launches the supervisor through the Windows Task Scheduler under the current signed-in account, so the job is independent of the one-shot native host. The worker records status and bounded stdout/stderr logs; use `status`, `output`, and `stop` with the returned `jobId`.
 
 File paths are absolute and unrestricted by default under the current Windows account's permissions.
 

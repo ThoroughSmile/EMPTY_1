@@ -96,10 +96,11 @@ intervals[0]();
 placeholder.innerText='[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]';
 placeholder.textContent=placeholder.innerText;
 intervals[0]();
+assert.equal(window.__EMPTY1_TEST_PENDING__().length,0,"Matched user turn must consume its pending submission");
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"New assistant placeholder after a matched submission must be scanned");
 assert.equal(sent.find(x=>x.type==="EMPTY1_TOOL").command.path,"D:\\AI\\model_playground\\bot.py.txt");
 
-// A duplicate Send event must not authorize a later same-text user DOM insertion.
+// A later same-text user message without a matching send event must not reuse the prior active turn.
 messages.push(message("user","Read the requested file"));
 messages.push(message("assistant",'[[EMPTY1_READ D:\\unsent-duplicate.txt]]'));
 intervals[0]();

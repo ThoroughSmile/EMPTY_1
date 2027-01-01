@@ -290,7 +290,7 @@
     } else if (unseenUsers.length) {
       // DOM hydration and lazy-loaded history are not new user submissions.
       const activeIndex = activeUser ? messages.indexOf(activeUser) : -1;
-      const containsNewTurnAfterActive = unseenUsers.some(node => users.indexOf(node) > activeIndex);
+      const containsNewTurnAfterActive = unseenUsers.some(node => messages.indexOf(node) > activeIndex);
       for (const node of unseenUsers) knownUsers.add(node);
 
       if (containsNewTurnAfterActive) {

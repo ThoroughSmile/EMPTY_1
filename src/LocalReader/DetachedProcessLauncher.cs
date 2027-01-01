@@ -404,35 +404,92 @@ internal static class DetachedProcessLauncher
         }
     }
 
-    public static bool DeleteScheduledTask(string? taskName)
+    public static bool DeleteScheduledTask(string? taskName) =>
+        DeleteScheduledTask(taskName, out _);
+
+    public static bool DeleteScheduledTask(string? taskName, out string diagnostic)
     {
-        if (string.IsNullOrWhiteSpace(taskName))
-            return true;
+        diagnostic = "";
+        if (string.IsNullOrWhiteSpace(taskName)) return true;
         if (!taskName.StartsWith("EMPTY1-", StringComparison.Ordinal))
+        {
+            diagnostic = "Refused to remove a task whose name is not EMPTY1-owned.";
             return false;
+        }
 
         object? serviceObject = null;
         object? rootFolderObject = null;
+        object? taskObject = null;
+        string? deleteError = null;
         try
         {
             Type? serviceType = Type.GetTypeFromProgID("Schedule.Service");
-            if (serviceType is null) return false;
+            if (serviceType is null) { diagnostic = "Task Scheduler COM service is unavailable."; return false; }
             serviceObject = Activator.CreateInstance(serviceType);
-            if (serviceObject is null) return false;
+            if (serviceObject is null) { diagnostic = "Could not create a Task Scheduler COM connection."; return false; }
+
             dynamic service = serviceObject;
             service.Connect();
             rootFolderObject = service.GetFolder("\\");
             dynamic rootFolder = rootFolderObject;
-            rootFolder.DeleteTask(taskName, 0);
+
+            try
+            {
+                taskObject = rootFolder.GetTask(taskName);
+                if (taskObject is not null)
+                {
+                    dynamic task = taskObject;
+                    int state = Convert.ToInt32(task.State);
+                    int lastResult = Convert.ToInt32(task.LastTaskResult);
+                    if (state == 4)
+                    {
+                        try { task.Stop(0); }
+                        catch (Exception ex) { deleteError = "Task stop: " + ex.Message; }
+                    }
+                    if (deleteError is not null)
+                        diagnostic = "Task state=" + state + ", lastResult=0x" +
+                            unchecked((uint)lastResult).ToString("X8") + ". " + deleteError;
+                }
+            }
+            catch (COMException ex) when (
+                unchecked((uint)ex.HResult) is 0x8004130F or 0x80070002)
+            {
+                return true;
+            }
+            finally
+            {
+                Release(taskObject);
+                taskObject = null;
+            }
+
+            try { rootFolder.DeleteTask(taskName, 0); }
+            catch (COMException ex)
+            {
+                deleteError = "TaskFolder.DeleteTask failed (0x" +
+                    unchecked((uint)ex.HResult).ToString("X8") + "): " + ex.Message;
+            }
+            catch (Exception ex) { deleteError = "TaskFolder.DeleteTask failed: " + ex.Message; }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            deleteError ??= "Task Scheduler connection failed: " + ex.Message;
+        }
         finally
         {
+            Release(taskObject);
             Release(rootFolderObject);
             Release(serviceObject);
         }
 
-        return !IsScheduledTaskRegistered(taskName);
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            if (!IsScheduledTaskRegistered(taskName)) return true;
+            Thread.Sleep(100);
+        }
+
+        diagnostic = (deleteError is null ? "" : deleteError + " ") +
+            "The task remains registered after deletion was requested. Task name: " + taskName + ".";
+        return false;
     }
 
     private static string Quote(string value)

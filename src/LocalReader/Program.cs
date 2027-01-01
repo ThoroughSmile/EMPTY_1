@@ -1332,6 +1332,7 @@ internal static class SelfTest
             var started = JsonSerializer.Deserialize<Response>(responseBytes,
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (started is null) return 144;
+            if (started.ProcessId is not null) return 156;
             if (!started.Ok)
             {
                 string error = started.Error ?? "The native host returned an empty error.";
@@ -1369,7 +1370,9 @@ internal static class SelfTest
                         {
                             // Status performs cleanup outside the task action; repeat
                             // while Windows finishes releasing the supervisor process.
-                            ProcessSupervisor.Status(new Request { Action = "status", JobId = started.JobId });
+                            var cleanupStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = started.JobId });
+                            if (!string.IsNullOrWhiteSpace(cleanupStatus.Content))
+                                WriteDiagnostic(cleanupStatus.Content);
                             taskStillRegistered = DetachedProcessLauncher.IsScheduledTaskRegistered(scheduledRequest.ScheduledTaskName);
                             if (!taskStillRegistered) break;
                             Thread.Sleep(100);
@@ -1599,6 +1602,8 @@ internal static class DevelopmentTools
     {
         string path = RequiredFullPath(request.Path, "file");
         if (!File.Exists(path)) return Response.Fail("File not found: " + path);
+        if (new FileInfo(path).Length > 16 * 1024 * 1024)
+            return Response.Fail("Text replacement is limited to files of 16 MiB or less. Use a targeted update for larger files.");
         string find = request.FindText ?? request.SearchText ?? "";
         if (find.Length == 0) return Response.Fail("Provide findText containing the exact text to replace.");
         string replacement = request.ReplaceText ?? "";
@@ -1657,6 +1662,9 @@ internal static class DevelopmentTools
         {
             if (Directory.Exists(destination))
                 return Response.Fail("Destination is a directory.");
+
+            if (!move && (File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+                return Response.Fail("Copying file symbolic links or junction targets is not supported; copy the resolved target file instead.");
 
             if (move && !SameVolume(source, destination))
                 return MoveFileAcrossVolumes(source, destination);
@@ -1909,8 +1917,8 @@ internal static class DevelopmentTools
             catch (Exception sourceDeleteError)
             {
                 return Response.Fail(
-                    "The directory was copied completely to the destination, but Windows could not remove the source. " +
-                    "Both locations were preserved; the previous destination backup remains at " +
+                    "The directory was copied completely to the destination, but Windows could not completely remove the source; " +
+                    "the source may be partially present. The previous destination backup remains at " +
                     (backupDirectory ?? "(none)") + ". Source-removal error: " + sourceDeleteError.Message);
             }
 
@@ -2404,16 +2412,16 @@ internal static class ProcessSupervisor
         {
             File.WriteAllText(requestPath, JsonSerializer.Serialize(request), new UTF8Encoding(false));
             string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate EMPTY1.Reader.exe.");
-            int processId = DetachedProcessLauncher.Start(executable, new[] { "--process-supervisor", requestPath }, request, requestPath);
+            DetachedProcessLauncher.Start(executable, new[] { "--process-supervisor", requestPath }, request, requestPath);
             return new Response
             {
                 Ok = true,
                 JobId = id,
-                ProcessId = processId > 0 ? processId : null,
+                ProcessId = null,
                 ProcessState = "starting",
-                Content = processId > 0
-                    ? "Background process started outside the browser's native-host job. Use status, output, and stop with this jobId."
-                    : "Background process started through Windows Task Scheduler so it can outlive the one-shot browser native-host process. Use status, output, and stop with this jobId."
+                Content = string.IsNullOrWhiteSpace(request.ScheduledTaskName)
+                    ? "Background supervisor started detached from the browser native-host job. Use status, output, and stop with this jobId."
+                    : "Background supervisor started through Windows Task Scheduler. Use status, output, and stop with this jobId."
             };
         }
         catch (Exception ex)
@@ -2588,8 +2596,27 @@ internal static class ProcessSupervisor
             string requestPath = Path.Combine(directory, "request.json");
             if (!File.Exists(requestPath)) return true;
             var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions);
-            return string.IsNullOrWhiteSpace(request?.ScheduledTaskName) ||
-                DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName);
+            if (string.IsNullOrWhiteSpace(request?.ScheduledTaskName)) return true;
+
+            bool removed = DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName, out string diagnostic);
+            if (!removed)
+            {
+                string statePath = Path.Combine(directory, "state.json");
+                if (File.Exists(statePath))
+                {
+                    try
+                    {
+                        var state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
+                        if (state is not null)
+                        {
+                            state.Error = "Task Scheduler cleanup is pending: " + diagnostic;
+                            WriteState(statePath, state);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return removed;
         }
         catch { return false; }
     }

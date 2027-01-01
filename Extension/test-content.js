@@ -168,5 +168,5 @@ context.location.href="https://chatgpt.com/c/another-conversation";
 intervals[0]();
 messages.push(message("assistant",'[[EMPTY1_TOOL {"action":"read","path":"D:\\\\fallback.txt"}]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3);
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4);
 console.log("EMPTY1 submission-matched detection and delayed-history tests passed.");

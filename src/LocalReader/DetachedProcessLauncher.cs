@@ -66,7 +66,33 @@ internal static class DetachedProcessLauncher
             CreateBreakawayFromJob | CreateNoWindow, IntPtr.Zero, Environment.CurrentDirectory,
             ref startup, out var process))
         {
-            try { return checked((int)process.dwProcessId); }
+            try
+            {
+                int supervisorPid = checked((int)process.dwProcessId);
+                string statePath = Path.Combine(
+                    Path.GetDirectoryName(requestPath)
+                        ?? throw new InvalidOperationException("The detached supervisor request has no parent directory."),
+                    "state.json");
+                var startupState = WaitForSupervisorStartup(statePath, TimeSpan.FromSeconds(10));
+
+                if (startupState.Status is null)
+                {
+                    StopSupervisor(supervisorPid);
+                    throw new InvalidOperationException(
+                        "Windows created the detached supervisor (PID " + supervisorPid +
+                        "), but it did not publish a child-process startup state within 10 seconds.");
+                }
+
+                if (string.Equals(startupState.Status, "failed", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException(
+                        "The detached supervisor started but could not launch the requested child process: " +
+                        (startupState.Error ?? "No error details were returned."));
+
+                // A successful CreateProcess call alone is not proof the
+                // supervisor started the requested child. Wait for the same
+                // terminal/startup states required by the Task Scheduler path.
+                return supervisorPid;
+            }
             finally
             {
                 if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
@@ -80,6 +106,18 @@ internal static class DetachedProcessLauncher
                 "Windows could not start a detached background worker (Win32 error " + error + ").");
 
         return StartThroughTaskScheduler(executable, arguments, request, requestPath);
+    }
+
+    private static void StopSupervisor(int processId)
+    {
+        try
+        {
+            using var supervisor = Process.GetProcessById(processId);
+            if (!supervisor.HasExited)
+                supervisor.Kill(true);
+            supervisor.WaitForExit(1000);
+        }
+        catch { }
     }
 
     private static int StartThroughTaskScheduler(

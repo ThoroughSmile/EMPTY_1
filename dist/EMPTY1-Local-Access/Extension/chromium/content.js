@@ -8,13 +8,22 @@
   const knownUsers = new WeakSet();
   const baselineAssistants = new WeakSet();
   const processedByMessage = new WeakMap();
+  const pendingSubmissions = [];
   let activeUser = null;
+  let activeConversation = location.href;
   let statusElement = null;
   let hostReady = false;
 
   function roleOf(node) {
     return node?.getAttribute?.("data-message-author-role") ||
       node?.dataset?.messageAuthorRole || "";
+  }
+
+  function normalizeText(value) {
+    return String(value || "")
+      .replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
   }
 
   function setStatus(message, isError = false) {
@@ -36,11 +45,81 @@
     statusElement.style.borderLeftColor = isError ? "#e05252" : (hostReady ? "#38a169" : "#d69e2e");
   }
 
+  function findComposer() {
+    return document.querySelector('[contenteditable="true"][data-testid="prompt-textarea"]') ||
+      document.querySelector('[contenteditable="true"][role="textbox"]') ||
+      document.querySelector('[contenteditable="true"]') ||
+      document.querySelector("textarea");
+  }
+
+  function composerText(composer) {
+    if (!composer) return "";
+    return composer instanceof HTMLTextAreaElement
+      ? composer.value
+      : (composer.innerText || composer.textContent || "");
+  }
+
+  function findSendButton() {
+    return document.querySelector('[data-testid="send-button"]') ||
+      document.querySelector('button[aria-label*="Send" i]') ||
+      document.querySelector('button[title*="Send" i]') ||
+      Array.from(document.querySelectorAll("button")).find(button => {
+        const description = [
+          button.getAttribute?.("aria-label"),
+          button.getAttribute?.("title"),
+          button.getAttribute?.("data-testid")
+        ].filter(Boolean).join(" ").toLowerCase();
+        return description.includes("send");
+      }) || null;
+  }
+
+  function armSubmission(source, allowEmpty = false) {
+    const composer = findComposer();
+    if (!composer) return;
+    const text = normalizeText(composerText(composer));
+    if (!text && !allowEmpty) return;
+
+    const now = Date.now();
+    const previous = pendingSubmissions[pendingSubmissions.length - 1];
+    if (previous && previous.text === text && previous.href === location.href && now - previous.time < 1500)
+      return;
+
+    pendingSubmissions.push({ text, href: location.href, time: now, source });
+    while (pendingSubmissions.length > 5) pendingSubmissions.shift();
+    setStatus("ChatGPT send action detected. Matching the new user message…");
+  }
+
+  function onDocumentClick(event) {
+    const button = event.target?.closest?.("button");
+    if (!button || button.disabled) return;
+    const description = [
+      button.getAttribute?.("aria-label"),
+      button.getAttribute?.("title"),
+      button.getAttribute?.("data-testid")
+    ].filter(Boolean).join(" ").toLowerCase();
+    if (description.includes("send"))
+      armSubmission("send-button", true);
+  }
+
+  function onDocumentKeyDown(event) {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    const composer = findComposer();
+    const target = event.target;
+    if (composer && (target === composer || composer.contains?.(target)))
+      armSubmission("enter-key");
+  }
+
+  function onDocumentSubmit(event) {
+    const composer = findComposer();
+    if (composer && (event.target === composer || event.target?.contains?.(composer)))
+      armSubmission("form-submit", true);
+  }
+
   function checkHost() {
-    setStatus("Extension loaded. Checking Firefox-to-Windows connection…");
+    setStatus("Extension loaded. Checking browser-to-Windows connection…");
     let completed = false;
     const timeout = setTimeout(() => {
-      if (!completed) setStatus("No native-host response. Check the Windows installation and Firefox native-messaging registration.", true);
+      if (!completed) setStatus("No native-host response. Check the Windows installation and browser native-messaging registration.", true);
     }, 10000);
 
     try {
@@ -74,7 +153,8 @@
     for (const match of text.matchAll(new RegExp(toolPattern.source, "g"))) {
       try {
         const command = JSON.parse(match[1].trim());
-        if (command && typeof command === "object" && typeof command.action === "string")
+        if (command && typeof command === "object" && !Array.isArray(command) &&
+            typeof command.action === "string" && command.action.trim())
           commands.push({ key: "tool:" + match[1].trim(), command });
       } catch (error) {
         console.error("[EMPTY1] Invalid development-tool request JSON:", error);
@@ -100,50 +180,96 @@
     return commands;
   }
 
+  function submissionMatches(submission, userNode) {
+    if (submission.href !== location.href) return false;
+    const actual = normalizeText(userNode.innerText || userNode.textContent || "");
+    if (!submission.text) return true;
+    if (actual === submission.text) return true;
+    if (submission.text.length >= 8 && actual.includes(submission.text)) return true;
+    return actual.length >= 8 && submission.text.includes(actual);
+  }
+
   function scanMessages() {
+    if (activeConversation !== location.href) {
+      activeConversation = location.href;
+      activeUser = null;
+      pendingSubmissions.length = 0;
+      for (const node of document.querySelectorAll(messageSelector)) {
+        const role = roleOf(node);
+        if (role === "user") knownUsers.add(node);
+        if (role === "assistant") baselineAssistants.add(node);
+      }
+    }
+
     const messages = Array.from(document.querySelectorAll(messageSelector));
     const users = messages.filter(node => roleOf(node) === "user");
     const unseenUsers = users.filter(node => !knownUsers.has(node));
+    const now = Date.now();
 
-    if (unseenUsers.length) {
-      const newestUnseen = unseenUsers[unseenUsers.length - 1];
-      const knownUsersInDom = users.filter(node => knownUsers.has(node));
-      const newestKnown = knownUsersInDom[knownUsersInDom.length - 1];
-      const isNewTurn = !newestKnown || users.indexOf(newestUnseen) > users.indexOf(newestKnown);
+    for (let i = pendingSubmissions.length - 1; i >= 0; i--) {
+      if (now - pendingSubmissions[i].time > 30000 || pendingSubmissions[i].href !== location.href)
+        pendingSubmissions.splice(i, 1);
+    }
 
-      if (isNewTurn) {
-        for (const node of unseenUsers) {
-          if (node !== newestUnseen) knownUsers.add(node);
+    let matchedSubmission = null;
+    let matchedUser = null;
+    for (let i = pendingSubmissions.length - 1; i >= 0 && !matchedUser; i--) {
+      const submission = pendingSubmissions[i];
+      for (let j = unseenUsers.length - 1; j >= 0; j--) {
+        if (submissionMatches(submission, unseenUsers[j])) {
+          matchedSubmission = i;
+          matchedUser = unseenUsers[j];
+          break;
         }
-        knownUsers.add(newestUnseen);
-        activeUser = newestUnseen;
-        setStatus("New user message detected. Watching its assistant response…");
-      } else {
-        // Older history can be inserted into the transcript later. Treat it as baseline.
-        for (const node of unseenUsers) knownUsers.add(node);
       }
     }
 
-    let lastBaselineMessageIndex = -1;
-    for (let i = 0; i < messages.length; i++) {
-      if (roleOf(messages[i]) === "assistant" && baselineAssistants.has(messages[i]))
-        lastBaselineMessageIndex = i;
+    if (matchedUser) {
+      pendingSubmissions.splice(matchedSubmission, 1);
+      for (const node of unseenUsers) knownUsers.add(node);
+      activeUser = matchedUser;
+      const activeIndex = messages.indexOf(activeUser);
+      for (let i = 0; i < activeIndex; i++) {
+        if (roleOf(messages[i]) === "assistant") baselineAssistants.add(messages[i]);
+      }
+      setStatus("New submitted user message confirmed. Watching its assistant response…");
+    } else if (pendingSubmissions.length) {
+      // Delayed history inserted above the latest known user is old conversation.
+      let latestKnownIndex = -1;
+      for (let i = 0; i < users.length; i++) {
+        if (knownUsers.has(users[i])) latestKnownIndex = i;
+      }
+      for (const node of unseenUsers) {
+        if (users.indexOf(node) <= latestKnownIndex) knownUsers.add(node);
+      }
+    } else if (unseenUsers.length) {
+      // DOM hydration and lazy-loaded history are not new user submissions.
+      const activeIndex = activeUser ? messages.indexOf(activeUser) : -1;
+      const containsNewTurnAfterActive = unseenUsers.some(node => users.indexOf(node) > activeIndex);
+      for (const node of unseenUsers) knownUsers.add(node);
+
+      if (containsNewTurnAfterActive) {
+        activeUser = null;
+        for (const node of messages) {
+          if (roleOf(node) === "assistant") baselineAssistants.add(node);
+        }
+      }
     }
-    const activeUserIndex = activeUser ? messages.indexOf(activeUser) : -1;
+
+    if (!activeUser) {
+      for (const node of messages) {
+        if (roleOf(node) === "assistant") baselineAssistants.add(node);
+      }
+      return;
+    }
+
+    const activeUserIndex = messages.indexOf(activeUser);
+    if (activeUserIndex < 0) return;
 
     for (let i = 0; i < messages.length; i++) {
       const node = messages[i];
-      if (roleOf(node) !== "assistant") continue;
-
-      const isBaseline = baselineAssistants.has(node);
-      const followsCurrentUser = activeUserIndex >= 0 && i > activeUserIndex;
-      const newAssistantAtTranscriptTail = !isBaseline && i > lastBaselineMessageIndex;
-      const eligible = followsCurrentUser || newAssistantAtTranscriptTail;
-
-      if (!eligible) {
-        if (!isBaseline) baselineAssistants.add(node);
+      if (roleOf(node) !== "assistant" || i <= activeUserIndex || baselineAssistants.has(node))
         continue;
-      }
 
       let processed = processedByMessage.get(node);
       if (!processed) {
@@ -203,33 +329,6 @@
       setStatus(message, true);
       submitResult(["[EMPTY1 TOOL RESULT]", "Operation: " + action, message].join("\n"));
     }
-  }
-
-  function findComposer() {
-    return document.querySelector('[contenteditable="true"][data-testid="prompt-textarea"]') ||
-      document.querySelector('[contenteditable="true"][role="textbox"]') ||
-      document.querySelector('[contenteditable="true"]') ||
-      document.querySelector("textarea");
-  }
-
-  function composerText(composer) {
-    return composer instanceof HTMLTextAreaElement
-      ? composer.value
-      : (composer.innerText || composer.textContent || "");
-  }
-
-  function findSendButton() {
-    return document.querySelector('[data-testid="send-button"]') ||
-      document.querySelector('button[aria-label*="Send" i]') ||
-      document.querySelector('button[title*="Send" i]') ||
-      Array.from(document.querySelectorAll("button")).find(button => {
-        const description = [
-          button.getAttribute?.("aria-label"),
-          button.getAttribute?.("title"),
-          button.getAttribute?.("data-testid")
-        ].filter(Boolean).join(" ").toLowerCase();
-        return description.includes("send");
-      }) || null;
   }
 
   function insertIntoComposer(composer, text) {
@@ -292,12 +391,17 @@
     attempt();
   }
 
-  // Ignore all transcript messages already present when this script starts.
+  // Baseline whatever the page initially contains. New DOM nodes alone never
+  // authorize a request: the user must also have submitted the matching prompt.
   for (const node of document.querySelectorAll(messageSelector)) {
     const role = roleOf(node);
     if (role === "user") knownUsers.add(node);
     if (role === "assistant") baselineAssistants.add(node);
   }
+
+  document.addEventListener("click", onDocumentClick, true);
+  document.addEventListener("keydown", onDocumentKeyDown, true);
+  document.addEventListener("submit", onDocumentSubmit, true);
 
   const observer = new MutationObserver(scanMessages);
   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "EMPTY1 Local Development Tools",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Connects ChatGPT to local files and development tools through the EMPTY1 Windows companion.",
   "permissions": [
     "nativeMessaging"

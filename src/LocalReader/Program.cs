@@ -729,10 +729,16 @@ internal static class RuntimeDeployment
 
         foreach (var sourceSubdirectory in Directory.GetDirectories(sourceDirectory))
         {
-            // The browser extension is installed beside Runtime, not inside the native host folder.
-            if (string.Equals(Path.GetFileName(sourceSubdirectory), "Extension", StringComparison.OrdinalIgnoreCase))
+            // The browser extension and any previous/staged EMPTY1 install are
+            // siblings of Runtime, not runtime payload. Exclude these folders even
+            // when the user selected the extracted package directory as the parent.
+            string sourceName = Path.GetFileName(sourceSubdirectory);
+            if (string.Equals(sourceName, "Extension", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceName, "EMPTY1-LocalAccess", StringComparison.OrdinalIgnoreCase) ||
+                sourceName.StartsWith(".EMPTY1-LocalAccess.installing-", StringComparison.OrdinalIgnoreCase) ||
+                sourceName.StartsWith(".EMPTY1-LocalAccess.backup-", StringComparison.OrdinalIgnoreCase))
                 continue;
-            var targetSubdirectory = Path.Combine(destinationDirectory, Path.GetFileName(sourceSubdirectory));
+            var targetSubdirectory = Path.Combine(destinationDirectory, sourceName);
             // The user may choose the extracted package directory itself as
             // the install parent. The destination then sits under a source
             // directory; do not recursively copy that destination into itself.
@@ -995,6 +1001,17 @@ internal static class SelfTest
             RuntimeDeployment.CopyFiles(nestedSource, nestedRuntime);
             if (File.ReadAllText(Path.Combine(nestedRuntime, "EMPTY1.Reader.exe")) != "source-exe") return 63;
             if (Directory.Exists(Path.Combine(nestedRuntime, "EMPTY1-LocalAccess"))) return 64;
+
+            string installedSource = Path.Combine(root, "previous-install-source");
+            Directory.CreateDirectory(Path.Combine(installedSource, "EMPTY1-LocalAccess", "Runtime"));
+            File.WriteAllText(Path.Combine(installedSource, "EMPTY1.Reader.exe"), "package-exe");
+            File.WriteAllText(Path.Combine(installedSource, "EMPTY1-LocalAccess", "Runtime", "EMPTY1.Reader.exe"), "old-installed-exe");
+            string newStageRuntime = Path.Combine(installedSource, ".EMPTY1-LocalAccess.installing-test", "Runtime");
+            Directory.CreateDirectory(newStageRuntime);
+            RuntimeDeployment.CopyFiles(installedSource, newStageRuntime);
+            if (File.ReadAllText(Path.Combine(newStageRuntime, "EMPTY1.Reader.exe")) != "package-exe") return 74;
+            if (Directory.Exists(Path.Combine(newStageRuntime, "EMPTY1-LocalAccess"))) return 75;
+            if (Directory.Exists(Path.Combine(newStageRuntime, ".EMPTY1-LocalAccess.installing-test"))) return 76;
 
             string extensionSource = Path.Combine(root, "extension-source");
             Directory.CreateDirectory(Path.Combine(extensionSource, "chromium"));

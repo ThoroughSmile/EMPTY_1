@@ -2504,7 +2504,11 @@ internal static class DevelopmentToolsSelfTest
                     WorkingDirectory = root,
                     TimeoutMs = 15_000
                 });
-                if (!background.Ok || string.IsNullOrWhiteSpace(background.JobId)) return 34;
+                if (!background.Ok || string.IsNullOrWhiteSpace(background.JobId))
+            {
+                WriteDiagnostic("Background start self-test failed: " + background.Error);
+                return 34;
+            }
                 Response? backgroundStatus = null;
                 for (int attempt = 0; attempt < 50; attempt++)
                 {
@@ -2524,7 +2528,11 @@ internal static class DevelopmentToolsSelfTest
                     WorkingDirectory = root,
                     TimeoutMs = 60_000
                 });
-                if (!stoppable.Ok || string.IsNullOrWhiteSpace(stoppable.JobId)) return 37;
+                if (!stoppable.Ok || string.IsNullOrWhiteSpace(stoppable.JobId))
+            {
+                WriteDiagnostic("Stoppable background job self-test failed: " + stoppable.Error);
+                return 37;
+            }
                 Response? runningStatus = null;
                 for (int attempt = 0; attempt < 50; attempt++)
                 {

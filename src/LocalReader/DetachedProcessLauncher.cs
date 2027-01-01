@@ -145,23 +145,33 @@ internal static class DetachedProcessLauncher
             action.Arguments = string.Join(" ", arguments.Select(Quote));
             action.WorkingDirectory = Environment.CurrentDirectory;
 
+            int preferredLogonType = Environment.UserInteractive
+                ? TaskLogonInteractiveToken
+                : TaskLogonS4U;
+            int fallbackLogonType = preferredLogonType == TaskLogonInteractiveToken
+                ? TaskLogonS4U
+                : TaskLogonInteractiveToken;
+            string preferredLogonName = preferredLogonType == TaskLogonInteractiveToken
+                ? "interactive-token"
+                : "S4U";
+
             try
             {
-                principal.LogonType = TaskLogonInteractiveToken;
+                principal.LogonType = preferredLogonType;
                 registeredTaskObject = rootFolder.RegisterTaskDefinition(
                     taskName,
                     definition,
                     TaskCreateOrUpdate,
                     user,
                     null,
-                    TaskLogonInteractiveToken,
+                    preferredLogonType,
                     null);
                 taskRegistered = true;
 
                 dynamic registeredTask = registeredTaskObject;
                 runningTaskObject = registeredTask.Run(null);
             }
-            catch (Exception interactiveError)
+            catch (Exception preferredError)
             {
                 Release(runningTaskObject);
                 runningTaskObject = null;
@@ -173,32 +183,32 @@ internal static class DetachedProcessLauncher
                     taskRegistered = false;
                 }
 
-                // A CI runner or service-launched browser may not have an
-                // interactive logon token. S4U provides a password-free local
-                // user token; Windows intentionally denies network and EFS
-                // access to this fallback. Interactive browser sessions prefer
-                // the full interactive-token path above.
+                // Prefer the logon style appropriate to the current desktop:
+                // interactive token for a normal browser session, S4U for a
+                // non-interactive runner/service. The alternate mode is tried
+                // only when Windows rejects the preferred one.
                 try
                 {
-                    principal.LogonType = TaskLogonS4U;
+                    principal.LogonType = fallbackLogonType;
                     registeredTaskObject = rootFolder.RegisterTaskDefinition(
                         taskName,
                         definition,
                         TaskCreateOrUpdate,
                         user,
                         null,
-                        TaskLogonS4U,
+                        fallbackLogonType,
                         null);
                     taskRegistered = true;
 
                     dynamic scheduledTask = registeredTaskObject;
                     runningTaskObject = scheduledTask.Run(null);
                 }
-                catch (Exception s4uError)
+                catch (Exception fallbackError)
                 {
                     throw new InvalidOperationException(
-                        "Task Scheduler rejected both the interactive-token and password-free S4U logon modes. Interactive-token error: " +
-                        interactiveError.Message + ". S4U error: " + s4uError.Message, s4uError);
+                        "Task Scheduler rejected both password-free logon modes. " + preferredLogonName +
+                        " error: " + preferredError.Message + ". Alternate mode error: " + fallbackError.Message,
+                        fallbackError);
                 }
             }
 

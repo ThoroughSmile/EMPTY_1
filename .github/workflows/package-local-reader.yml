@@ -77,7 +77,11 @@ jobs:
       - name: Run local file access tests
         shell: pwsh
         run: |
-          $test = Start-Process -FilePath "$PWD/dist/EMPTY1-Local-Access/EMPTY1.Reader.exe" -ArgumentList "--self-test" -Wait -PassThru
+          $test = Start-Process -FilePath "$PWD/dist/EMPTY1-Local-Access/EMPTY1.Reader.exe" -ArgumentList "--self-test" -PassThru
+          if (!$test.WaitForExit(120000)) {
+            try { $test.Kill($true) } catch {}
+            throw "Local file access self-test exceeded its 120-second integration-test limit."
+          }
           if ($test.ExitCode -ne 0) {
             $diagnostic = Join-Path $env:TEMP "EMPTY1-selftest-$($test.Id).txt"
             $details = if (Test-Path $diagnostic) { Get-Content $diagnostic -Raw; Remove-Item $diagnostic -Force } else { "No diagnostic file was written." }

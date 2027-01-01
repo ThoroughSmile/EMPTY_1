@@ -985,8 +985,11 @@
           return;
         }
 
+        const messagesBeforeResultSend = getMessageNodes();
         const previousUserNodes = new Set(
-          getMessageNodes().filter(node => roleOf(node) === "user"));
+          messagesBeforeResultSend.filter(node => roleOf(node) === "user"));
+        const previousAssistantNodes = new Set(
+          messagesBeforeResultSend.filter(node => roleOf(node) === "assistant"));
         internalResultSendDepth++;
         try {
           sendButton.click();
@@ -1004,12 +1007,43 @@
           }
           const users = getMessageNodes().filter(node => roleOf(node) === "user");
           const requestToken = "EMPTY1_REQUEST_ID: " + requestId;
-          const resultWasInserted = users.some(node => {
+          const resultUser = users.find(node => {
             const renderedText = normalizeText(node.innerText || node.textContent || "");
             return (!previousUserNodes.has(node) && renderedText.includes("[EMPTY1 TOOL RESULT]")) ||
               renderedText.includes(requestToken);
           });
-          if (resultWasInserted) {
+          if (resultUser) {
+            // A confirmed tool-result bubble is a trusted continuation turn.
+            // Do not rely on the ordinary Send listener to adopt it as user input.
+            knownUsers.add(resultUser);
+            const currentMessages = getMessageNodes();
+            const resultUserIndex = currentMessages.indexOf(resultUser);
+            const currentActiveUserIndex = activeUser ? currentMessages.indexOf(activeUser) : -1;
+            if (currentActiveUserIndex <= resultUserIndex) {
+              activeUser = resultUser;
+              activeUserText = normalizeText(resultUser.innerText || resultUser.textContent || "");
+              activeAssistantNodesAtSend = previousAssistantNodes;
+              activeTurnCommandKeys.clear();
+              overflowQueuedForTurn = false;
+
+              // An earlier mutation scan may have baselined a response placeholder
+              // inserted after this result. Restore its eligibility using the
+              // assistant snapshot captured immediately before the automated Send.
+              for (const node of previousAssistantNodes) baselineAssistants.add(node);
+              for (let i = resultUserIndex + 1; i < currentMessages.length; i++) {
+                const node = currentMessages[i];
+                if (roleOf(node) === "assistant" && !previousAssistantNodes.has(node))
+                  baselineAssistants.delete(node);
+              }
+              recordDiagnostic("result_turn_activated", {
+                requestId, assistantSnapshotCount: previousAssistantNodes.size,
+                resultUserIndex
+              });
+            } else {
+              recordDiagnostic("result_turn_superseded", {
+                requestId, resultUserIndex, currentActiveUserIndex
+              });
+            }
             finish("Tool result was returned to ChatGPT and confirmed in the conversation.", false, true, "new-user-bubble");
             return;
           }

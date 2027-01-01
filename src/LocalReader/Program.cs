@@ -719,11 +719,17 @@ internal sealed class SetupForm : Form
         }
         foreach (var directory in Directory.EnumerateDirectories(source, "*", enumeration))
         {
+            string directoryName = Path.GetFileName(directory);
+            if (string.Equals(directoryName, "EMPTY1-LocalAccess", StringComparison.OrdinalIgnoreCase) ||
+                directoryName.StartsWith(".EMPTY1-LocalAccess.installing-", StringComparison.OrdinalIgnoreCase) ||
+                directoryName.StartsWith(".EMPTY1-LocalAccess.backup-", StringComparison.OrdinalIgnoreCase))
+                continue;
+
             // Recurse through source ancestors of the destination. Skip only
             // the destination itself and paths already inside its subtree.
             if (WorkspacePolicy.IsWithin(directory, target))
                 continue;
-            CopyDirectory(directory, Path.Combine(target, Path.GetFileName(directory)));
+            CopyDirectory(directory, Path.Combine(target, directoryName));
         }
     }
 
@@ -1067,6 +1073,7 @@ internal static class SelfTest
             if (!File.Exists(Path.Combine(nestedExtensionTarget, "chromium", "manifest.json"))) return 73;
             if (!File.Exists(Path.Combine(nestedExtensionTarget, "chromium", "content.js"))) return 74;
             if (Directory.Exists(Path.Combine(nestedExtensionTarget, "chromium", "EMPTY1-LocalAccess"))) return 75;
+            if (Directory.Exists(Path.Combine(nestedExtensionTarget, "chromium", "EMPTY1-LocalAccess", "Runtime"))) return 84;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.dll")) != "managed-assembly") return 6;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "fr", "resources.dll")) != "satellite-assembly") return 7;
             if (Directory.Exists(Path.Combine(runtimeTarget, "Extension"))) return 8;

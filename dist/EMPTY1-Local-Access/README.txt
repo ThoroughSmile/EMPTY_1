@@ -1,81 +1,81 @@
 # EMPTY1 Local Development Tools
 
-A Windows companion and Firefox/Chromium extension that let ChatGPT read and modify files, search project code, run programs, build and test projects, and inspect or stop background processes on the PC running the browser.
+EMPTY1 consists of a self-contained Windows companion and separate Firefox and Chromium browser extensions. It lets ChatGPT read and modify files, search project code, run programs, build and test projects, and inspect or stop background processes on the PC running the browser.
 
-## The downloadable repository ZIP contains the program
+## Download
 
-Download the repository using **Code → Download ZIP** from the `main` branch. The compiled, self-contained Windows application is included in:
+Download Code → Download ZIP from the main branch. The compiled Windows application is included in:
 
-`dist/EMPTY1-Local-Access/`
+    dist/EMPTY1-Local-Access/
 
-The folder contains `EMPTY1.Reader.exe` and all required runtime files, plus an `Extension` subfolder. You do not need a separate Actions artifact or a second download.
+No separate Actions artifact or second download is required.
 
 ## How it works
 
-When this browser extension is active in ChatGPT, ChatGPT can issue a local development-tool request in the same conversation. The extension forwards the structured request to the Windows companion, then returns the actual result to the conversation.
+The browser extension detects an EMPTY1 request in a new assistant response, forwards the structured request to the Windows native host, then returns the actual result as a new ChatGPT message.
 
-The original read marker remains supported:
+Original read marker:
 
     [[EMPTY1_READ D:\AI\project\README.md]]
 
-Development operations use a JSON marker:
+Structured development-tool marker:
 
     [[EMPTY1_TOOL {"action":"read","path":"D:\\AI\\project\\README.md"}]]
 
-Only a marker in a new assistant response after a user-submitted message is eligible to run. Existing conversation messages are ignored on page load and refresh. Results are returned automatically as a new message so ChatGPT can continue a multi-step task.
+Existing conversation history is baselined and ignored. The extension performs a native-host health check when ChatGPT loads and displays its connection state on the page. A successful check confirms the extension, browser native messaging, Windows registry registration, and native executable are communicating.
 
-## Development tools
-
-The native service supports these operations:
+## Supported actions
 
 | Action | Purpose |
 |---|---|
-| read | Read a text file, optionally by line range |
+| ping | Verify the native host connection |
+| read | Read text files, optionally by line range |
 | list | List files and directories |
 | search | Search text within files |
-| write / create / update | Create or update a file; overwrite must be explicitly enabled for an existing file |
-| replace / edit / patch | Replace exact text in a file |
+| write / create / update | Create or update files; overwrite must be explicit |
+| replace / edit / patch | Replace exact text |
 | copy / move | Copy or move files and directories |
 | delete / mkdir | Delete files or create directories |
 | run / build / test / debug | Run a program and capture output, errors, exit code, and timeout |
-| start | Start a background process and receive a jobId |
+| start | Start a detached background process and return a jobId |
 | status / output / stop | Inspect, retrieve output from, or stop a background process |
 
-Program execution takes an executable or command in fileName, a separate arguments array, and an optional absolute workingDirectory. A foreground run returns standard output, standard error, and the exit code. A background start returns a jobId for later status, output, and stop requests. The debug action uses the same captured execution path so compiler and runtime errors are returned to ChatGPT.
+Program execution accepts an executable in fileName, a separate arguments array, and an optional absolute workingDirectory. Background jobs are detached from the browser's native-host process job and do not inherit its native-messaging pipe handles.
 
-File paths are absolute and are not restricted to a selected folder by default. The Windows account's existing permissions still apply.
+File paths are absolute and unrestricted by default under the current Windows account's permissions.
 
 ## Optional workspace restriction and administrative access
 
-The Windows companion includes an Advanced setting to restrict operations to a selected project folder. It is disabled by default. When enabled, operations targeting that folder can proceed without an EMPTY1 permission prompt; operations outside it require one-time approval.
+The Windows companion includes an Advanced setting to restrict operations to a selected project folder. It is disabled by default. When enabled, operations targeting that folder can proceed without an EMPTY1 permission prompt; operations outside it request permission.
 
-An operation can request administrative execution with runAsAdmin: true. Within an enabled restricted workspace, EMPTY1 does not show an additional permission prompt. Windows may still show its own UAC elevation dialog unless EMPTY1 is already running elevated. Outside the selected workspace, an additional one-time EMPTY1 permission is required.
-
-The workspace restriction checks the explicit paths in a tool request. It is not a Windows security sandbox for arbitrary programs launched by the run tool; a launched program runs with the permissions of the EMPTY1 process.
+An operation can request administrative execution with runAsAdmin: true. Windows may display its standard UAC dialog. The optional folder restriction is an application-level path policy, not an operating-system sandbox for programs launched by the run tool.
 
 ## Install in Firefox
 
-1. Download **Code → Download ZIP** from `main` and extract it.
-2. Open `dist/EMPTY1-Local-Access/` and run `EMPTY1.Reader.exe`.
-3. Click **Install / Update**. A Windows folder picker opens. Choose the parent folder where you want EMPTY1 installed; the program creates an `EMPTY1-LocalAccess` folder inside it. No drive or destination is preselected on a first install. The selected location is remembered for later updates.
-4. After installation, EMPTY1 places the complete native-host executable and its required .NET runtime files together in the selected `EMPTY1-LocalAccess\Runtime` folder. The Firefox extension is in the sibling `Extension` folder. File Explorer opens the `Extension` folder. In Firefox, open `about:debugging`, choose **This Firefox**, then **Load Temporary Add-on**.
-5. In Firefox's file picker, select `manifest.json` from the Extension folder that File Explorer opened.
-6. Reload the ChatGPT tab.
+1. Download Code → Download ZIP from main and extract it.
+2. Open dist/EMPTY1-Local-Access/ and run EMPTY1.Reader.exe.
+3. Select Install / Update. Choose the parent folder where EMPTY1 should be installed. The program creates EMPTY1-LocalAccess inside the selected folder.
+4. File Explorer opens the installed Extension folder. In Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on.
+5. Select manifest.json from the root of the installed Extension folder.
+6. Refresh ChatGPT. The on-page EMPTY1 status should report that the Windows native host is connected.
 
-Firefox temporary add-ons remain installed only until Firefox restarts. For permanent installation, the add-on must be signed by Mozilla and installed as a signed XPI. The extension has a fixed Gecko ID so native messaging remains matched to the helper.
+Firefox temporary add-ons are removed after Firefox restarts. Reload the temporary add-on after restarting Firefox.
 
-## Chrome and Edge
+## Install in Chrome or Edge
 
-The program also registers native messaging for Chrome and Edge. In either browser, open the extensions page, enable Developer mode, choose **Load unpacked**, and browse to the `Extension` folder inside the installation location you selected.
+1. Run EMPTY1.Reader.exe from the extracted package and select Install / Update.
+2. Open the installed Extension\chromium folder.
+3. In Chrome or Edge, open the extensions page, enable Developer mode, and choose Load unpacked.
+4. Select the chromium extension folder, then refresh ChatGPT.
 
-The included program is self-contained and requires no separate Python or .NET installation. No terminal commands are required.
+Firefox and Chromium use separate Manifest V3 background configurations. The installer derives the allowed Chromium native-host origin from the public key embedded in the Chromium manifest rather than relying on a separately maintained ID.
 
-## Remove
+## Verify or remove
 
-Run `EMPTY1.Reader.exe` from the extracted downloaded package and click **Uninstall**, then remove EMPTY1 Local Development Tools from the browser's extensions page (or `about:debugging` in Firefox). The copy under the installed `Runtime` folder is used by Firefox as the background native host; use the downloaded package to manage or uninstall EMPTY1. Uninstall removes EMPTY1's known files and its dedicated `Runtime` folder, leaving other files in the selected parent folder untouched.
+Run EMPTY1.Reader.exe from the extracted package. Verify installation checks the installed files and Firefox, Chrome, and Edge native-host registry entries. Uninstall removes EMPTY1's registered browser hosts and its dedicated installation files.
 
-## Security
+## Security and diagnostics
 
-Only the fixed add-on ID embedded in the extension manifest is authorized to connect to the native host. Tool requests are accepted from ChatGPT pages and are processed by the Windows companion under the current Windows account's permissions. The extension only executes a tool marker in a new assistant response after a user-submitted message; old conversation messages are ignored on load and refresh.
+The fixed Firefox add-on ID and fixed Chromium public key authorize their respective native hosts. The extension accepts tool requests only from HTTPS ChatGPT tabs. Tool operations execute under the current Windows account's permissions.
 
-Operations are unrestricted by default. The optional Advanced workspace restriction limits explicit file and working-directory paths to a selected project folder and asks before operations outside it. This is an application-level path policy, not an operating-system sandbox for programs launched by the run tool. Administrative requests outside an enabled workspace require one-time EMPTY1 approval; Windows may also display its standard UAC dialog.
+When ChatGPT loads, the status indicator verifies the browser-to-Windows native-messaging path. If the indicator says the extension loaded but the native host failed, use Install / Update and Verify installation in the Windows companion. If no indicator appears, the browser did not inject the extension into the ChatGPT tab.

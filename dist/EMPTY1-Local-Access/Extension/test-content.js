@@ -1,102 +1,74 @@
 "use strict";
-
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-
 const source = fs.readFileSync(__dirname + "/content.js", "utf8");
-const sent = [];
-const intervals = [];
-const assistants = [];
-const body = { appendChild() {} };
-
-function assistant(text) {
-  return { innerText: text, textContent: text };
+const messages = [], sent = [], intervals = [], statusNodes = [];
+const body = { appendChild(node) { statusNodes.push(node); node.isConnected = true; } };
+function message(role, text) {
+  return { innerText:text||"", textContent:text||"", isConnected:true,
+    getAttribute(name) { return name === "data-message-author-role" ? role : null; } };
 }
-
 const document = {
-  body,
-  documentElement: {},
-  getElementById() { return null; },
-  createElement() {
-    return {
-      style: {},
-      remove() {},
-      setAttribute() {},
-      textContent: "",
-      id: "",
-      isConnected: true
-    };
-  },
-  querySelector() { return null; },
+  body, documentElement:{}, getElementById(){return null;},
+  createElement(){return {style:{},setAttribute(){},textContent:"",id:"",isConnected:true};},
+  querySelector(){return null;},
   querySelectorAll(selector) {
-    if (selector === '[data-message-author-role="assistant"]') return assistants;
+    if (selector === "[data-message-author-role]") return messages;
+    if (selector === '[data-message-author-role="user"]') return messages.filter(n=>n.getAttribute("data-message-author-role")==="user");
     if (selector === "button") return [];
     return [];
   },
-  execCommand() { return false; },
+  addEventListener(){}, execCommand(){return false;}
 };
-class FakeMutationObserver {
-  constructor(callback) { this.callback = callback; }
-  observe() {}
-}
-const window = { setInterval(callback) { intervals.push(callback); return intervals.length; } };
-const chrome = {
-  runtime: {
-    lastError: null,
-    sendMessage(request, callback) {
-      sent.push(request);
-      if (callback) callback({ ok: true, content: "fixture result" });
-    },
-  },
-};
-const context = {
-  window, document, chrome,
-  location: { href: "https://chatgpt.com/c/test" },
-  MutationObserver: FakeMutationObserver,
-  console: { info() {}, error() {} },
-  setTimeout(callback) { return 1; },
-  Date,
-  InputEvent: class {},
-  HTMLTextAreaElement: class {},
-};
-const oldOne = assistant('Old marker [[EMPTY1_READ D:\\old\\one.txt]]');
-const oldTwo = assistant('Old marker [[EMPTY1_TOOL {"action":"read","path":"D:\\\\old\\\\two.txt"}]]');
-assistants.push(oldOne, oldTwo);
-
-vm.runInNewContext(source, context, { filename: "content.js" });
-assert.equal(intervals.length, 1, "Assistant scanner should be scheduled");
+class FakeMutationObserver { constructor(callback){this.callback=callback;} observe(){} }
+const window = {setInterval(callback){intervals.push(callback);return intervals.length;}};
+const chrome = {runtime:{
+  lastError:null,
+  sendMessage(request,callback){
+    sent.push(request);
+    if(request.type==="EMPTY1_HEALTHCHECK") callback({ok:true,content:"ready"});
+    else if(request.type==="EMPTY1_TOOL") callback({ok:true,content:"fixture result"});
+  }
+}};
+const context = {window,document,chrome,location:{href:"https://chatgpt.com/c/test"},
+ MutationObserver:FakeMutationObserver,console:{info(){},error(){}},
+ setTimeout(){return 1;},clearTimeout(){},Date,InputEvent:class{},HTMLTextAreaElement:class{}};
+messages.push(message("user","Old prompt"),message("assistant","Old marker [[EMPTY1_READ C:\\old\\one.txt]]"));
+vm.runInNewContext(source,context,{filename:"content.js"});
+assert.equal(intervals.length,1);
+assert.equal(sent[0].type,"EMPTY1_HEALTHCHECK");
+assert.equal(statusNodes.length,1);
 intervals[0]();
-assert.equal(sent.length, 0, "Existing conversation markers must never execute on load");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,0,"Existing markers must not run");
 
-// No send-button, form, keyboard, or user-message event is simulated.
-// A brand-new assistant response element alone must be sufficient.
-const streamingReply = assistant("");
-assistants.push(streamingReply);
+const newUser=message("user","Read the file");
+messages.push(newUser);
 intervals[0]();
-streamingReply.innerText = '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]';
-streamingReply.textContent = streamingReply.innerText;
+const placeholder=message("assistant","");
+messages.push(placeholder);
 intervals[0]();
-assert.equal(sent.length, 1, "A new assistant message must trigger a tool request");
-assert.equal(sent[0].type, "EMPTY1_TOOL");
-assert.equal(sent[0].command.action, "read");
-assert.equal(sent[0].command.path, "D:\\AI\\model_playground\\bot.py.txt");
+placeholder.innerText='[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]';
+placeholder.textContent=placeholder.innerText;
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"New turn assistant placeholder must be scanned");
+assert.equal(sent.find(x=>x.type==="EMPTY1_TOOL").command.path,"D:\\AI\\model_playground\\bot.py.txt");
 
+messages.splice(0,0,message("user","Old lazy-loaded user"));
+messages.splice(1,0,message("assistant",'[[EMPTY1_READ D:\\old\\lazy.txt]]'));
 intervals[0]();
-assert.equal(sent.length, 1, "The same marker must not execute twice");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"Older messages inserted above transcript must be ignored");
 
-// Newly loaded old history inserted before the original transcript is excluded.
-assistants.splice(0, 0, assistant('Historical marker [[EMPTY1_READ D:\\old\\lazy.txt]]'));
+messages.push(message("user","Read another file"));
+messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]'));
 intervals[0]();
-assert.equal(sent.length, 1, "Older messages inserted above the transcript must be ignored");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2);
+const second=sent.filter(x=>x.type==="EMPTY1_TOOL")[1].command;
+assert.equal(second.path,"D:\\AI\\logs\\latest.log");
+assert.equal(second.startLine,20);
+assert.equal(second.endLine,40);
 
-// A subsequent fresh assistant response must run without needing a user event.
-assistants.push(assistant('[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]'));
+messages.push(message("assistant",'[[EMPTY1_TOOL {"action":"read","path":"D:\\\\fallback.txt"}]]'));
 intervals[0]();
-assert.equal(sent.length, 2, "Subsequent assistant messages must also be detected");
-assert.equal(sent[1].command.action, "read");
-assert.equal(sent[1].command.path, "D:\\AI\\logs\\latest.log");
-assert.equal(sent[1].command.startLine, 20);
-assert.equal(sent[1].command.endLine, 40);
-
-console.log("EMPTY1 assistant-message tool detection tests passed.");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3,"Tail assistant fallback must be detected");
+console.log("EMPTY1 content detection and startup diagnostics tests passed.");

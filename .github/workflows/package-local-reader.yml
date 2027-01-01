@@ -13,6 +13,12 @@ on:
 permissions:
   contents: write
 
+# This workflow commits the Windows package to main. Serialize runs so concurrent
+# pushes cannot race while updating the generated package.
+concurrency:
+  group: empty1-package-main
+  cancel-in-progress: false
+
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -88,6 +94,13 @@ jobs:
       - name: Commit tested Windows application to main
         shell: pwsh
         run: |
+          git fetch origin main
+          $checkedOut = (git rev-parse HEAD).Trim()
+          $latestMain = (git rev-parse origin/main).Trim()
+          if ($checkedOut -ne $latestMain) {
+            Write-Warning "main changed while this package was being built. Skipping stale package promotion; the queued build for the newer main commit will build and test the current source."
+            exit 0
+          }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add dist/EMPTY1-Local-Access

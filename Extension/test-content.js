@@ -122,20 +122,37 @@ assert.equal(second.path,"D:\\AI\\logs\\latest.log");
 assert.equal(second.startLine,20);
 assert.equal(second.endLine,40);
 
-// ChatGPT can change "/" to "/c/<id>" immediately after accepting the first prompt.
+// ChatGPT can change "/" to "/c/<id>" after the first user DOM node is already present.
 messages.length=0;
 context.location.href="https://chatgpt.com/";
 intervals[0]();
 composer.innerText="New conversation first prompt";
 composer.textContent=composer.innerText;
 listeners.click[0]({target:sendButton});
-context.location.href="https://chatgpt.com/c/new-conversation";
 messages.push(message("user","New conversation first prompt"));
+intervals[0]();
+context.location.href="https://chatgpt.com/c/new-conversation";
 intervals[0]();
 messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\new-thread.txt]]'));
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3,
-  "The first submitted message must survive ChatGPT assigning a new conversation URL");
+  "A matched first user turn must survive ChatGPT assigning a conversation URL");
+
+// It must also handle routing before the first user node is inserted.
+messages.length=0;
+context.location.href="https://chatgpt.com/";
+intervals[0]();
+composer.innerText="Another first prompt";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+context.location.href="https://chatgpt.com/c/another-new-conversation";
+intervals[0]();
+messages.push(message("user","Another first prompt"));
+intervals[0]();
+messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\another-thread.txt]]'));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4,
+  "A pending first prompt must survive routing when its DOM node is inserted later");
 
 // Assistant content without a newly submitted user message is ignored.
 messages.length=0;

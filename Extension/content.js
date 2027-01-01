@@ -10,6 +10,7 @@
   const processedByMessage = new WeakMap();
   const pendingSubmissions = [];
   let activeUser = null;
+  let activeUserText = "";
   let activeConversation = new URL(location.href).pathname;
   let statusElement = null;
   let hostReady = false;
@@ -196,19 +197,45 @@
       const previousPath = activeConversation;
       const nextPath = currentPath;
       const newConversationWasCreated = previousPath === "/" && /^\/c\//.test(nextPath);
+      const routeMessages = Array.from(document.querySelectorAll(messageSelector));
       if (newConversationWasCreated) {
         // ChatGPT changes "/" to "/c/<id>" after accepting the first submitted message.
         for (const submission of pendingSubmissions) submission.href = currentPath;
+
+        // Preserve a matched first user turn if the URL changes after its DOM node
+        // was inserted. If React replaced the node during routing, remap by prompt.
+        if (activeUser && !routeMessages.includes(activeUser) && activeUserText) {
+          const replacement = routeMessages.find(node =>
+            roleOf(node) === "user" &&
+            normalizeText(node.innerText || node.textContent || "") === activeUserText);
+          if (replacement) {
+            activeUser = replacement;
+          } else {
+            pendingSubmissions.push({
+              text: activeUserText,
+              href: currentPath,
+              time: Date.now(),
+              source: "route-transition"
+            });
+            activeUser = null;
+            activeUserText = "";
+          }
+        }
       } else {
         pendingSubmissions.length = 0;
+        activeUser = null;
+        activeUserText = "";
       }
       activeConversation = currentPath;
-      activeUser = null;
-      for (const node of document.querySelectorAll(messageSelector)) {
+      const activeUserIndexAtRoute = activeUser ? routeMessages.indexOf(activeUser) : -1;
+      for (let i = 0; i < routeMessages.length; i++) {
+        const node = routeMessages[i];
         const role = roleOf(node);
-        if (role === "user" && !pendingSubmissions.some(submission => submissionMatches(submission, node)))
+        if (role === "user" && node !== activeUser &&
+            !pendingSubmissions.some(submission => submissionMatches(submission, node)))
           knownUsers.add(node);
-        if (role === "assistant") baselineAssistants.add(node);
+        if (role === "assistant" && (activeUserIndexAtRoute < 0 || i < activeUserIndexAtRoute))
+          baselineAssistants.add(node);
       }
     }
 
@@ -239,6 +266,7 @@
       pendingSubmissions.splice(matchedSubmission, 1);
       for (const node of unseenUsers) knownUsers.add(node);
       activeUser = matchedUser;
+      activeUserText = normalizeText(activeUser.innerText || activeUser.textContent || "");
       const activeIndex = messages.indexOf(activeUser);
       for (let i = 0; i < activeIndex; i++) {
         if (roleOf(messages[i]) === "assistant") baselineAssistants.add(messages[i]);
@@ -261,6 +289,7 @@
 
       if (containsNewTurnAfterActive) {
         activeUser = null;
+        activeUserText = "";
         for (const node of messages) {
           if (roleOf(node) === "assistant") baselineAssistants.add(node);
         }

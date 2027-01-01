@@ -195,7 +195,7 @@ composer.innerText="Read the first local file";
 composer.textContent=composer.innerText;
 listeners.click[0]({target:sendButton});
 context.location.href="https://chatgpt.com/c/first-turn-placeholder-first";
-const firstTurnUser = message("user","Read the first local file (attachment: context.txt)");
+const firstTurnUser = message("user","File attachment: context.txt");
 const firstTurnAssistant = message("assistant",'[[EMPTY1_READ D:\\\\AI\\\\first-turn-placeholder.txt]]');
 messages.push(firstTurnUser,firstTurnAssistant);
 intervals[0]();

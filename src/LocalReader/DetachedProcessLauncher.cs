@@ -107,8 +107,7 @@ internal static class DetachedProcessLauncher
                 "/RU", user,
                 "/IT",
                 "/RL", runLevel,
-                "/F",
-                "/Z"
+                "/F"
             }, "create");
 
             RunSchtasks(new[] { "/Run", "/TN", taskName }, "start");

@@ -503,7 +503,7 @@ internal static class DetachedProcessLauncher
             {
                 taskObject = rootFolder.GetTask(taskName);
             }
-            catch (COMException ex) when (IsTaskNotFound(ex))
+            catch (Exception ex) when (IsTaskNotFound(ex))
             {
                 return true;
             }

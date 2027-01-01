@@ -11,7 +11,7 @@
   const modernAssistantBodySelector = '[data-markdown-text-style="assistant-message"]';
   const readPattern = /\[\[EMPTY1_READ\s+([^\r\n]+?)\s*\]\]/g;
   const SUBMISSION_MATCH_TIMEOUT_MS = 60000;
-  const SEND_FALLBACK_WINDOW_MS = 30000;
+  const SEND_FALLBACK_WINDOW_MS = 60000;
   const RESULT_READY_TIMEOUT_MS = 90000;
   const RESULT_CONFIRM_TIMEOUT_MS = 60000;
   const MESSAGE_SCAN_FALLBACK_MS = 500;
@@ -992,9 +992,8 @@
           const users = getMessageNodes().filter(node => roleOf(node) === "user");
           const requestToken = "EMPTY1_REQUEST_ID: " + requestId;
           const resultWasInserted = users.some(node => {
-            if (previousUserNodes.has(node)) return false;
             const renderedText = normalizeText(node.innerText || node.textContent || "");
-            return renderedText.includes("[EMPTY1 TOOL RESULT]") ||
+            return (!previousUserNodes.has(node) && renderedText.includes("[EMPTY1 TOOL RESULT]")) ||
               renderedText.includes(requestToken);
           });
           if (resultWasInserted) {

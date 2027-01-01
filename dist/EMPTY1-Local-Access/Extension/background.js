@@ -234,20 +234,22 @@ function sendToNative(command, sendResponse, requestId) {
       }
       const actual = response || { ok: false, error: "EMPTY1 Windows host returned no response." };
       Promise.resolve(startLog).then(async () => {
-        const compact = await cacheLargeResponse(action, actual);
-        await appendDiagnostic({
+        let compact;
+        try {
+          compact = await cacheLargeResponse(action, actual);
+        } catch (error) {
+          compact = actual;
+        }
+        appendDiagnostic({
           event: "native_response_received", requestId, action,
           details: {
             durationMs: Date.now() - started, ok: actual.ok !== false,
             resultId: compact.resultId || null, resultChars: JSON.stringify(actual).length,
             cached: compact.cached === true, error: actual.error ? String(actual.error).slice(0, 400) : null
           }
-        });
+        }).catch(() => {});
         sendResponse(compact);
-      }).catch(error => sendResponse({
-        ...responsePreview(actual), action, ok: actual.ok !== false,
-        cacheError: "Result processing failed: " + String(error.message || error).slice(0, 250)
-      }));
+      }).catch(() => sendResponse(actual));
     });
   } catch (error) {
     const result = { ok: false, error: "Could not start EMPTY1 Windows host: " + error.message };

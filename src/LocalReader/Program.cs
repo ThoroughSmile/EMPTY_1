@@ -2617,11 +2617,11 @@ internal static class ProcessSupervisor
                     // when it finishes; it must still exit before task cleanup.
                     if (startDifference < 10 && !supervisor.HasExited &&
                         !supervisor.WaitForExit(5000))
-                        return;
+                        return false;
                 }
                 catch (ArgumentException) { }
                 catch (InvalidOperationException) { }
-                catch (System.ComponentModel.Win32Exception) { return; }
+                catch (System.ComponentModel.Win32Exception) { return false; }
             }
 
             return CleanupScheduledTaskRegistration(directory);

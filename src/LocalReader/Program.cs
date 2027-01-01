@@ -1702,18 +1702,37 @@ internal static class DevelopmentTools
     private static Response Delete(Request request)
     {
         string path = RequiredFullPath(request.Path, "path");
-        if (File.Exists(path))
+        string? volumeRoot = Path.GetPathRoot(path);
+        if (!string.IsNullOrWhiteSpace(volumeRoot) &&
+            string.Equals(
+                Path.TrimEndingDirectorySeparator(path),
+                Path.TrimEndingDirectorySeparator(volumeRoot),
+                StringComparison.OrdinalIgnoreCase))
+            return Response.Fail("A drive or filesystem root cannot be deleted.");
+
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return Response.Fail("Path does not exist: " + path); }
+        catch (DirectoryNotFoundException) { return Response.Fail("Path does not exist: " + path); }
+
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            if ((attributes & FileAttributes.Directory) != 0)
+                Directory.Delete(path, false);
+            else
+                File.Delete(path);
+            return new Response { Ok = true, Path = path, Content = "Filesystem link removed; its target was left untouched." };
+        }
+
+        if ((attributes & FileAttributes.Directory) == 0)
         {
             File.Delete(path);
             return new Response { Ok = true, Path = path, Content = "File deleted." };
         }
-        if (Directory.Exists(path))
-        {
-            if (request.Recursive) Directory.Delete(path, true);
-            else Directory.Delete(path, false);
-            return new Response { Ok = true, Path = path, Content = "Directory deleted." };
-        }
-        return Response.Fail("Path does not exist: " + path);
+
+        if (request.Recursive) Directory.Delete(path, true);
+        else Directory.Delete(path, false);
+        return new Response { Ok = true, Path = path, Content = "Directory deleted." };
     }
 
     private static Response MakeDirectory(Request request)
@@ -2548,6 +2567,8 @@ internal static class DevelopmentToolsSelfTest
             if (!DevelopmentTools.Execute(new Request { Action = "delete", Path = source }).Ok || File.Exists(source)) return 30;
             if (!WorkspacePolicy.IsWithin(Path.Combine(root, "child", "file.txt"), root)) return 31;
             if (WorkspacePolicy.IsWithin(root + "-outside", root)) return 32;
+            string filesystemRoot = Path.GetPathRoot(root)!;
+            if (DevelopmentTools.Execute(new Request { Action = "delete", Path = filesystemRoot, Recursive = true }).Ok) return 87;
             if (!SetupForm.InstallPathsOverlap(Path.Combine(root, "old-install", "Runtime", "nested"), Path.Combine(root, "old-install"))) return 82;
             if (SetupForm.InstallPathsOverlap(Path.Combine(root, "old-install"), Path.Combine(root, "new-install"))) return 83;
 
@@ -2606,6 +2627,8 @@ internal static class DevelopmentToolsSelfTest
                 var rawTouched = WorkspacePolicy.TouchedPaths(new Request { Action = "read", Path = traversalPath });
                 if (rawTouched.Count != 1 || rawTouched[0] != traversalPath) return 61;
                 if (WorkspacePolicy.IsWithin(rawTouched[0], root)) return 62;
+                var removeLink = DevelopmentTools.Execute(new Request { Action = "delete", Path = linkPath, Recursive = true });
+                if (!removeLink.Ok || Directory.Exists(linkPath) || !Directory.Exists(outsideRoot)) return 88;
             }
             catch (UnauthorizedAccessException) { }
             catch (IOException) { }

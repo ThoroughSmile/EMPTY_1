@@ -21,6 +21,8 @@ After a request runs, EMPTY1 sends a new ChatGPT user message beginning with `[E
 All file and directory paths must be absolute Windows paths. Do not assume a drive or invent a path. Ask for the missing path when required.
 
 - `ping`: `{"action":"ping"}`
+- `fetch_result`: `{"action":"fetch_result","resultId":"R-...","field":"content","offset":0,"length":8000}` (retrieves a selected slice of a large locally cached result; fields: content, stdout, stderr, json; maximum 10,000 characters)
+- `diagnostics`: `{"action":"diagnostics","limit":20}` (retrieves recent local diagnostic events; limit at most 50)
 - `read`: `{"action":"read","path":"C:\\path\\file.txt","startLine":1,"endLine":100}` (line range optional)
 - `list`: `{"action":"list","path":"C:\\path\\folder","recursive":false}`
 - `search`: `{"action":"search","path":"C:\\path\\folder","query":"text","pattern":"*.cs","recursive":true}`
@@ -37,6 +39,6 @@ Never set `overwrite:true`, `runAsAdmin:true`, or a destructive option unless th
 
 ## Result discipline
 
-The extension may wait for ChatGPT to finish generating before it sends a Windows result back into the conversation. Do not interpret that delay as success. Once the result message appears, inspect its JSON response fields and report the actual outcome, including errors, exit codes, truncation, and output where relevant.
+The extension may wait for ChatGPT to finish generating before it sends a Windows result back into the conversation. Do not interpret that delay as success. Once the result message appears, inspect its JSON response fields and report the actual outcome, including errors, exit codes, truncation, and output where relevant. Large responses may contain a resultId and preview; use fetch_result to retrieve only the relevant field and range. Use diagnostics to inspect recent submission, native-host, and result-delivery events when troubleshooting.
 
 The browser extension's health notification only confirms that its native-messaging ping answered. It does not prove that a request marker was emitted, a user turn was matched, or a result was delivered.

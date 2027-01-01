@@ -53,6 +53,7 @@ const chrome = {runtime:{
   sendMessage(request,callback){
     sent.push(request);
     if(request.type==="EMPTY1_HEALTHCHECK") callback({ok:true,content:"ready"});
+    else if(request.type==="EMPTY1_DIAGNOSTIC") callback({ok:true});
     else if(request.type==="EMPTY1_TOOL") {
       if (suppressNextToolResponse) {
         suppressNextToolResponse = false;
@@ -420,4 +421,20 @@ intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,16,
   "The native-response timeout must release the command queue for later requests");
 
-console.log("EMPTY1 submission matching, route, JSON-boundary, queued command, and rerender deduplication tests passed.");
+// Inline-code formatting and harmless spacing around the marker token remain valid.
+messages.length=0;
+context.location.href="https://chatgpt.com/c/lenient-marker-format";
+intervals[0]();
+composer.innerText="Accept a lightly formatted marker";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+messages.push(message("user","Accept a lightly formatted marker"));
+composer.innerText="";
+composer.textContent="";
+intervals[0]();
+messages.push(message("assistant", String.fromCharCode(96) + '[[  EMPTY1_TOOL {"action":"ping"}  ]]' + String.fromCharCode(96)));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,17,
+  "Inline-code markers with harmless surrounding whitespace should be accepted exactly once.");
+
+console.log("EMPTY1 submission matching, route, JSON-boundary, lenient formatting, queued request, and deduplication tests passed.");

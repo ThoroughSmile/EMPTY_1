@@ -9,8 +9,12 @@
   const modernAssistantUnitSelector =
     '[data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":assistant"]';
   const modernAssistantBodySelector = '[data-markdown-text-style="assistant-message"]';
-  const toolMarkerPrefix = "[[EMPTY1_TOOL";
   const readPattern = /\[\[EMPTY1_READ\s+([^\r\n]+?)\s*\]\]/g;
+  const SUBMISSION_MATCH_TIMEOUT_MS = 60000;
+  const SEND_FALLBACK_WINDOW_MS = 30000;
+  const RESULT_READY_TIMEOUT_MS = 90000;
+  const RESULT_CONFIRM_TIMEOUT_MS = 60000;
+  const MESSAGE_SCAN_FALLBACK_MS = 500;
   const knownUsers = new WeakSet();
   const baselineAssistants = new WeakSet();
   const processedByMessage = new WeakMap();
@@ -110,6 +114,26 @@
       .replace(/[\u200B-\u200D\uFEFF]/g, "")
       .replace(/\s+/g, " ")
       .trim();
+  }
+
+  function createRequestId(prefix = "r") {
+    return prefix + "-" + Date.now().toString(36) + "-" +
+      Math.random().toString(36).slice(2, 10);
+  }
+
+  function recordDiagnostic(event, details = {}) {
+    try {
+      const pending = chrome.runtime.sendMessage({
+        type: "EMPTY1_DIAGNOSTIC",
+        event,
+        requestId: details.requestId || null,
+        action: details.action || null,
+        details,
+        timestamp: new Date().toISOString(),
+        conversationPath: new URL(location.href).pathname
+      }, () => {});
+      if (pending && typeof pending.catch === "function") pending.catch(() => {});
+    } catch { }
   }
 
   function setStatus(message, isError = false) {
@@ -225,8 +249,16 @@
 
     const assistantNodesAtSend = new Set(
       getMessageNodes().filter(node => roleOf(node) === "assistant"));
-    pendingSubmissions.push({ text, href: new URL(location.href).pathname, time: now, source, assistantNodesAtSend });
+    const submissionId = createRequestId("s");
+    pendingSubmissions.push({
+      submissionId, text, href: new URL(location.href).pathname,
+      time: now, source, assistantNodesAtSend
+    });
     while (pendingSubmissions.length > 5) pendingSubmissions.shift();
+    recordDiagnostic("submission_armed", {
+      requestId: submissionId, source, composerLength: text.length,
+      existingUserCount: getMessageNodes().filter(node => roleOf(node) === "user").length
+    });
     setStatus("ChatGPT send action detected. Matching the new user message…");
   }
 
@@ -258,7 +290,37 @@
       armSubmission("form-submit");
   }
 
+  function diagnosticDomSnapshot() {
+    const nodes = getMessageNodes();
+    const attributeNames = [
+      "data-message-author-role", "data-conversation-role",
+      "data-user-message-bubble", "data-chatgpt-search-unit-key",
+      "data-content-search-unit-key", "data-markdown-text-style", "data-testid"
+    ];
+    return {
+      composerFound: !!findComposer(),
+      sendButtonFound: !!findSendButton(),
+      userCount: nodes.filter(node => roleOf(node) === "user").length,
+      assistantCount: nodes.filter(node => roleOf(node) === "assistant").length,
+      nodeCount: nodes.length,
+      recentNodes: nodes.slice(-8).map(node => {
+        const attributes = {};
+        for (const name of attributeNames) {
+          const value = node.getAttribute?.(name);
+          if (value) attributes[name] = String(value).slice(0, 160);
+        }
+        return {
+          tag: String(node.tagName || "").slice(0, 30),
+          role: roleOf(node),
+          textLength: String(node.innerText || node.textContent || "").length,
+          attributes
+        };
+      })
+    };
+  }
+
   function checkHost() {
+    recordDiagnostic("healthcheck_started", {});
     setStatus("Extension loaded. Checking browser-to-Windows connection…");
     let completed = false;
     const timeout = setTimeout(() => {
@@ -272,45 +334,42 @@
         const lastError = chrome.runtime.lastError;
         if (lastError) {
           hostReady = false;
+          recordDiagnostic("healthcheck_failed", { error: String(lastError.message || lastError).slice(0, 400) });
           setStatus("Extension loaded, but browser messaging failed: " + lastError.message, true);
           return;
         }
         if (!response || response.ok !== true) {
           hostReady = false;
+          recordDiagnostic("healthcheck_failed", { error: String(response?.error || "No response").slice(0, 400) });
           setStatus("Extension loaded, but Windows native host failed: " + (response?.error || "No response"), true);
           return;
         }
         hostReady = true;
+        recordDiagnostic("healthcheck_passed", {});
         setStatus("Connected to Windows native host. Ready for local requests.");
       });
     } catch (error) {
       completed = true;
       clearTimeout(timeout);
       hostReady = false;
+      recordDiagnostic("healthcheck_failed", { error: String(error?.message || error).slice(0, 400) });
       setStatus("Could not start native-host check: " + error.message, true);
     }
   }
 
   function extractToolCommands(text) {
     const commands = [];
-    let cursor = 0;
-
-    while (cursor < text.length) {
-      const markerStart = text.indexOf(toolMarkerPrefix, cursor);
-      if (markerStart < 0) break;
-
-      let jsonStart = markerStart + toolMarkerPrefix.length;
+    const markerPattern = /\[\[\s*EMPTY1_TOOL\b\s*/g;
+    let match;
+    while ((match = markerPattern.exec(text)) !== null) {
+      let jsonStart = markerPattern.lastIndex;
       while (jsonStart < text.length && /\s/.test(text[jsonStart])) jsonStart++;
       if (text[jsonStart] !== "{") {
-        cursor = jsonStart + 1;
+        markerPattern.lastIndex = jsonStart + 1;
         continue;
       }
 
-      let depth = 0;
-      let inString = false;
-      let escaped = false;
-      let jsonEnd = -1;
-
+      let depth = 0, inString = false, escaped = false, jsonEnd = -1;
       for (let i = jsonStart; i < text.length; i++) {
         const character = text[i];
         if (inString) {
@@ -319,23 +378,18 @@
           else if (character === '"') inString = false;
           continue;
         }
-
         if (character === '"') inString = true;
         else if (character === "{") depth++;
         else if (character === "}") {
           depth--;
-          if (depth === 0) {
-            jsonEnd = i;
-            break;
-          }
+          if (depth === 0) { jsonEnd = i; break; }
         }
       }
-
       if (jsonEnd < 0) break;
       let markerEnd = jsonEnd + 1;
       while (markerEnd < text.length && /\s/.test(text[markerEnd])) markerEnd++;
       if (text.slice(markerEnd, markerEnd + 2) !== "]]") {
-        cursor = jsonEnd + 1;
+        markerPattern.lastIndex = jsonEnd + 1;
         continue;
       }
 
@@ -343,16 +397,23 @@
       try {
         const command = JSON.parse(jsonText);
         if (command && typeof command === "object" && !Array.isArray(command) &&
-            typeof command.action === "string" && command.action.trim())
+            typeof command.action === "string" && command.action.trim()) {
           commands.push({ key: "tool:" + jsonText, command });
+        } else {
+          recordDiagnostic("marker_rejected_schema", {
+            reason: "Expected a JSON object with a non-empty action."
+          });
+          setStatus("Found an invalid EMPTY1 tool request. Nothing was run.", true);
+        }
       } catch (error) {
         console.error("[EMPTY1] Invalid development-tool request JSON:", error);
+        recordDiagnostic("marker_invalid_json", {
+          error: String(error?.message || error).slice(0, 300)
+        });
         setStatus("Found a malformed EMPTY1 tool request. Nothing was run.", true);
       }
-
-      cursor = markerEnd + 2;
+      markerPattern.lastIndex = markerEnd + 2;
     }
-
     return commands;
   }
 
@@ -406,7 +467,7 @@
       const submission = submissions[i];
       if (submission.href !== new URL(location.href).pathname) continue;
       const age = now - submission.time;
-      if (age < 0 || age > 10000) continue;
+      if (age < 0 || age > SEND_FALLBACK_WINDOW_MS) continue;
       return { submissionIndex: i, userNode: candidate };
     }
     return null;
@@ -458,6 +519,7 @@
             activeUser = replacement;
           } else {
             pendingSubmissions.push({
+              submissionId: createRequestId("s"),
               text: activeUserText,
               href: currentPath,
               time: Date.now(),
@@ -509,17 +571,18 @@
 
     for (let i = pendingSubmissions.length - 1; i >= 0; i--) {
       const submission = pendingSubmissions[i];
-      if (now - submission.time > 30000 || submission.href !== currentPath) {
-        // A Send that was never paired with a user bubble must never authorize
-        // assistant content that appeared while it was pending, even after its
-        // timeout expires and the previous active user turn still exists.
+      if (now - submission.time > SUBMISSION_MATCH_TIMEOUT_MS || submission.href !== currentPath) {
         const existedAtSend = submission.assistantNodesAtSend || new Set();
         for (const node of messages) {
           if (roleOf(node) === "assistant" && !existedAtSend.has(node))
             baselineAssistants.add(node);
         }
         pendingSubmissions.splice(i, 1);
-        setStatus("A submitted message was not matched to a new chat bubble. No local request was run.", true);
+        recordDiagnostic("submission_match_timeout", {
+          requestId: submission.submissionId, source: submission.source,
+          ageMs: now - submission.time, dom: diagnosticDomSnapshot()
+        });
+        setStatus("A submitted message was not matched to a new chat bubble within 60 seconds. No local request was run.", true);
       }
     }
 
@@ -548,6 +611,14 @@
     if (matchedUser) {
       const matchedSubmissionDetails = pendingSubmissions[matchedSubmission];
       pendingSubmissions.splice(matchedSubmission, 1);
+      recordDiagnostic("submission_matched", {
+        requestId: matchedSubmissionDetails?.submissionId || null,
+        source: matchedSubmissionDetails?.source || null,
+        matchKind: matchedSubmissionDetails && submissionMatches(matchedSubmissionDetails, matchedUser)
+          ? "text-match" : "recent-send-fallback",
+        ageMs: matchedSubmissionDetails ? now - matchedSubmissionDetails.time : null,
+        dom: diagnosticDomSnapshot()
+      });
       for (const node of unseenUsers) knownUsers.add(node);
       activeUser = matchedUser;
       activeUserText = normalizeText(activeUser.innerText || activeUser.textContent || "");
@@ -626,10 +697,12 @@
   }
 
   function execute(command) {
+    const requestId = createRequestId("r");
     if (commandQueue.length >= 20) {
       if (!overflowQueuedForTurn) {
         overflowQueuedForTurn = true;
         commandQueue.push({
+          requestId,
           error: "Too many EMPTY1 requests were included in one assistant response. The extra request was rejected; earlier queued requests were preserved.",
           conversationPath: new URL(location.href).pathname
         });
@@ -640,8 +713,11 @@
     }
 
     commandQueue.push({
-      command,
+      requestId, command,
       conversationPath: new URL(location.href).pathname
+    });
+    recordDiagnostic("marker_queued", {
+      requestId, action: String(command?.action || "").toLowerCase()
     });
     drainCommandQueue();
   }
@@ -669,6 +745,7 @@
 
     const entry = commandQueue.shift();
     const command = entry.command;
+    const requestId = entry.requestId || createRequestId("r");
     const action = String(command?.action || "validation").toLowerCase();
     const pathActions = ["read", "list", "search", "write", "create", "update", "replace", "edit", "patch", "copy", "move", "delete", "mkdir"];
 
@@ -687,7 +764,8 @@
         complete(true);
         return;
       }
-      submitResult(payload, entry.conversationPath, complete);
+      submitResult(payload + "\nEMPTY1_REQUEST_ID: " + requestId,
+        entry.conversationPath, requestId, complete);
     };
 
     if (entry.conversationPath !== new URL(location.href).pathname) {
@@ -715,29 +793,43 @@
     }
 
     commandInFlight = true;
+    const nativeStartedAt = Date.now();
+    const nativeTimeoutMs = nativeCommandTimeoutMs(action, command);
+    recordDiagnostic("native_request_started", {
+      requestId, action, timeoutMs: nativeTimeoutMs,
+      path: typeof command.path === "string" ? command.path.slice(0, 500) : null
+    });
     setStatus("Detected " + action + " request. Contacting Windows…");
 
     let responseHandled = false;
     const nativeTimeout = setTimeout(() => {
       if (responseHandled) return;
       responseHandled = true;
+      recordDiagnostic("native_request_timeout", {
+        requestId, action, timeoutMs: nativeTimeoutMs,
+        durationMs: Date.now() - nativeStartedAt
+      });
       returnResult([
         "[EMPTY1 TOOL RESULT]",
         "Operation: " + action,
         "No response arrived from the Windows native host within " +
-          nativeCommandTimeoutMs(action, command).toLocaleString() + " ms.",
+          nativeTimeoutMs.toLocaleString() + " ms.",
         "The operation may still be running. EMPTY1 did not retry it automatically to avoid duplicate work."
       ].join("\n"), true);
-    }, nativeCommandTimeoutMs(action, command));
+    }, nativeTimeoutMs);
 
     try {
-      chrome.runtime.sendMessage({ type: "EMPTY1_TOOL", command }, response => {
+      chrome.runtime.sendMessage({ type: "EMPTY1_TOOL", command, requestId }, response => {
         if (responseHandled) return;
         responseHandled = true;
         clearTimeout(nativeTimeout);
 
         const lastError = chrome.runtime.lastError;
         if (lastError) {
+          recordDiagnostic("native_messaging_error", {
+            requestId, action, durationMs: Date.now() - nativeStartedAt,
+            error: String(lastError.message || lastError).slice(0, 500)
+          });
           returnResult([
             "[EMPTY1 TOOL RESULT]",
             "Operation: " + action,
@@ -746,6 +838,9 @@
           return;
         }
         if (!response) {
+          recordDiagnostic("native_empty_response", {
+            requestId, action, durationMs: Date.now() - nativeStartedAt
+          });
           returnResult([
             "[EMPTY1 TOOL RESULT]",
             "Operation: " + action,
@@ -754,6 +849,12 @@
           return;
         }
 
+        recordDiagnostic("native_response_received", {
+          requestId, action, durationMs: Date.now() - nativeStartedAt,
+          ok: response.ok !== false, resultId: response.resultId || null,
+          resultChars: JSON.stringify(response).length,
+          error: response.error ? String(response.error).slice(0, 500) : null
+        });
         if (response.ok === false && response.error)
           setStatus("Windows operation failed: " + response.error, true);
         else
@@ -770,6 +871,10 @@
       if (responseHandled) return;
       responseHandled = true;
       clearTimeout(nativeTimeout);
+      recordDiagnostic("background_message_error", {
+        requestId, action, durationMs: Date.now() - nativeStartedAt,
+        error: String(error?.message || error).slice(0, 500)
+      });
       returnResult([
         "[EMPTY1 TOOL RESULT]",
         "Operation: " + action,
@@ -803,13 +908,20 @@
     );
   }
 
-  function submitResult(text, expectedConversationPath, onComplete) {
-    const deadline = Date.now() + 60000;
+  function submitResult(text, expectedConversationPath, requestId, onComplete) {
+    const startedAt = Date.now();
+    const deadline = startedAt + RESULT_READY_TIMEOUT_MS;
     let completed = false;
+    recordDiagnostic("result_delivery_started", { requestId, resultChars: text.length });
 
-    function finish(statusMessage, isError, delivered) {
+    function finish(statusMessage, isError, delivered, stage) {
       if (completed) return;
       completed = true;
+      recordDiagnostic(delivered ? "result_delivery_confirmed" : "result_delivery_failed", {
+        requestId, stage, delivered: !!delivered, durationMs: Date.now() - startedAt,
+        dom: delivered ? undefined : diagnosticDomSnapshot(),
+        error: isError ? statusMessage : null
+      });
       setStatus(statusMessage, !!isError);
       onComplete?.(!!delivered);
     }
@@ -820,11 +932,11 @@
 
     function attempt() {
       if (!sameConversation()) {
-        finish("Operation returned, but the conversation changed. The result was not sent to a different chat.", true, false);
+        finish("Operation returned, but the conversation changed. The result was not sent to a different chat.", true, false, "conversation-changed");
         return;
       }
       if (Date.now() >= deadline) {
-        finish("Operation returned, but ChatGPT did not become ready to receive the result. Nothing was sent.", true, false);
+        finish("Operation returned, but ChatGPT did not become ready to receive the result within 90 seconds. Nothing was sent.", true, false, "composer-ready-timeout");
         return;
       }
       if (isAssistantGenerating()) {
@@ -846,14 +958,14 @@
       }
 
       if (!insertIntoComposer(composer, text)) {
-        finish("Operation returned, but ChatGPT rejected the result text. Result was not sent.", true, false);
+        finish("Operation returned, but ChatGPT rejected the result text. Result was not sent.", true, false, "composer-insert-failed");
         return;
       }
 
       const sendDeadline = deadline;
       function waitForSendButton() {
         if (!sameConversation()) {
-          finish("Conversation changed while the result was being prepared. The result was left unsent.", true, false);
+          finish("Conversation changed while the result was being prepared. The result was left unsent.", true, false, "conversation-changed-before-send");
           return;
         }
         const sendButton = findSendButton();
@@ -861,7 +973,7 @@
           if (Date.now() < sendDeadline) {
             setTimeout(waitForSendButton, 200);
           } else {
-            finish("Result is in the message box, but ChatGPT's Send button did not become available. Nothing was clicked.", true, false);
+            finish("Result is in the message box, but ChatGPT's Send button did not become available within 90 seconds. Nothing was clicked.", true, false, "send-button-timeout");
           }
           return;
         }
@@ -869,28 +981,33 @@
         const previousUserNodes = new Set(
           getMessageNodes().filter(node => roleOf(node) === "user"));
         sendButton.click();
+        recordDiagnostic("result_send_clicked", { requestId, userCountBefore: previousUserNodes.size });
 
-        const confirmDeadline = Date.now() + 15000;
+        const confirmDeadline = Date.now() + RESULT_CONFIRM_TIMEOUT_MS;
         function confirmSend() {
           if (!sameConversation()) {
-            finish("Conversation changed after Send was clicked. Delivery could not be confirmed.", true, false);
+            finish("Conversation changed after Send was clicked. Delivery could not be confirmed.", true, false, "conversation-changed-after-send");
             return;
           }
           const users = getMessageNodes().filter(node => roleOf(node) === "user");
-          const resultWasInserted = users.some(node =>
-            !previousUserNodes.has(node) &&
-            (node.innerText || node.textContent || "").includes("[EMPTY1 TOOL RESULT]"));
+          const requestToken = "EMPTY1_REQUEST_ID: " + requestId;
+          const resultWasInserted = users.some(node => {
+            if (previousUserNodes.has(node)) return false;
+            const renderedText = normalizeText(node.innerText || node.textContent || "");
+            return renderedText.includes("[EMPTY1 TOOL RESULT]") ||
+              renderedText.includes(requestToken);
+          });
           if (resultWasInserted) {
-            finish("Tool result was returned to ChatGPT and confirmed in the conversation.", false, true);
+            finish("Tool result was returned to ChatGPT and confirmed in the conversation.", false, true, "new-user-bubble");
             return;
           }
           if (Date.now() < confirmDeadline) {
-            setTimeout(confirmSend, 250);
+            setTimeout(confirmSend, 300);
           } else {
-            finish("Send was clicked, but the returned result did not appear as a chat message. Delivery was not confirmed.", true, false);
+            finish("Send was clicked, but the returned result did not appear as a chat message within 60 seconds. Delivery was not confirmed.", true, false, "result-bubble-timeout");
           }
         }
-        setTimeout(confirmSend, 250);
+        setTimeout(confirmSend, 300);
       }
       setTimeout(waitForSendButton, 200);
     }
@@ -912,8 +1029,15 @@
 
   const observer = new MutationObserver(scanMessages);
   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-  window.setInterval(scanMessages, 250);
+  window.setInterval(scanMessages, MESSAGE_SCAN_FALLBACK_MS);
 
+  recordDiagnostic("bridge_loaded", {
+    host: location.hostname,
+    scanFallbackMs: MESSAGE_SCAN_FALLBACK_MS,
+    submissionTimeoutMs: SUBMISSION_MATCH_TIMEOUT_MS,
+    resultReadyTimeoutMs: RESULT_READY_TIMEOUT_MS,
+    resultConfirmTimeoutMs: RESULT_CONFIRM_TIMEOUT_MS
+  });
   console.info("[EMPTY1] Development bridge loaded:", location.href);
   checkHost();
   scanMessages();

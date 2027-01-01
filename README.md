@@ -48,6 +48,20 @@ Program execution accepts an executable in fileName, a separate arguments array,
 
 File paths are absolute and unrestricted by default under the current Windows account's permissions.
 
+## Compact results and diagnostics
+
+Small operation results remain inline. Large responses are stored in local browser extension storage and returned with a short `resultId` and preview. Retrieve a selected section with:
+
+    [[EMPTY1_TOOL {"action":"fetch_result","resultId":"R-...","field":"content","offset":0,"length":8000}]]
+
+Supported fields are `content`, `stdout`, `stderr`, and `json`; each retrieval is limited to 10,000 characters. EMPTY1 retains up to 20 results within a bounded cache budget; older entries may be evicted.
+
+The extension retains up to 500 local diagnostic events. Retrieve recent events with:
+
+    [[EMPTY1_TOOL {"action":"diagnostics","limit":20}]]
+
+Diagnostics include request timing, submission matching, native-host transport, and result-bubble confirmation. They retain limited DOM attributes and paths for troubleshooting, but do not store file contents or full command output.
+
 ## Optional workspace restriction and administrative access
 
 The Windows companion includes an Advanced setting to restrict operations to a selected project folder. It is disabled by default. When enabled, operations targeting that folder can proceed without an EMPTY1 permission prompt; operations outside it request permission.

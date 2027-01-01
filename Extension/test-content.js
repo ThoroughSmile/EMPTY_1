@@ -390,7 +390,7 @@ assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,15,
 const nativeDeadline = timerCallbacks.filter(t=>t.delay===15000 && !t.cleared).at(-1);
 assert.ok(nativeDeadline,"A ping native-response deadline should be scheduled");
 nativeDeadline.callback();
-assert.ok(statusNodes[0].textContent.includes("did not automatically retry"),
+assert.ok(statusNodes[0].textContent.includes("did not retry it automatically"),
   "The missing native response must be reported without retrying the operation");
 const afterTimeoutStatus = statusNodes[0].textContent;
 lateNativeCallback({ok:true,content:"late response"});

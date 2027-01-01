@@ -111,7 +111,16 @@ jobs:
             git commit -m "Include tested Windows local file access build"
             if ($LASTEXITCODE -ne 0) { throw "Could not commit packaged application" }
             git push origin HEAD:main
-            if ($LASTEXITCODE -ne 0) { throw "Could not push packaged application to main" }
+            if ($LASTEXITCODE -ne 0) {
+              git fetch origin main
+              if ($LASTEXITCODE -ne 0) { throw "Package promotion failed and latest main could not be fetched." }
+              $mainAfterPush = (git rev-parse origin/main).Trim()
+              if ($mainAfterPush -ne $checkedOut) {
+                Write-Warning "main advanced during package promotion. This verified package was built from an older commit and was not promoted; the workflow for current main will publish its own tested package."
+                exit 0
+              }
+              throw "Could not push packaged application to main even though main did not advance."
+            }
           } else {
             Write-Host "Packaged application is already current on main."
           }

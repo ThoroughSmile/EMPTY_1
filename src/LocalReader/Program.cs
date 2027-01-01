@@ -758,7 +758,7 @@ internal static class SelfTest
         try
         {
             string path = Path.Combine(Path.GetTempPath(), "EMPTY1-selftest-" + Environment.ProcessId + ".txt");
-            File.WriteAllText(path, message, new UTF8Encoding(false));
+            File.AppendAllText(path, (File.Exists(path) ? Environment.NewLine : "") + message, new UTF8Encoding(false));
         }
         catch { }
     }

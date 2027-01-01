@@ -113,6 +113,9 @@ assert.equal(second.startLine,20);
 assert.equal(second.endLine,40);
 
 // Assistant content without a newly submitted user message is ignored.
+messages.length=0;
+context.location.href="https://chatgpt.com/c/another-conversation";
+intervals[0]();
 messages.push(message("assistant",'[[EMPTY1_TOOL {"action":"read","path":"D:\\\\fallback.txt"}]]'));
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2);

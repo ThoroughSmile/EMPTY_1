@@ -142,8 +142,13 @@ internal static class DetachedProcessLauncher
             actionObject = definition.Actions.Create(TaskActionExec);
             dynamic action = actionObject;
             action.Path = executable;
-            action.Arguments = string.Join(" ", arguments.Select(Quote));
-            action.WorkingDirectory = Environment.CurrentDirectory;
+            // Keep the scheduler command line to one fixed switch. Task Scheduler
+            // may report a successful action while dropping a separately quoted
+            // second argument; placing request.json in the action's working
+            // directory removes that fragile dependency.
+            action.Arguments = "--process-supervisor";
+            action.WorkingDirectory = Path.GetDirectoryName(requestPath)
+                ?? throw new InvalidOperationException("The scheduled supervisor request has no parent directory.");
 
             int preferredLogonType = Environment.UserInteractive
                 ? TaskLogonInteractiveToken

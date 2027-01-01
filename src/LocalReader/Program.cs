@@ -21,8 +21,9 @@ internal static class Program
         if (args.Length > 1 && args[0] == "--elevated-execute")
             return ElevatedRunner.Run(args[1]);
 
-        if (args.Length > 1 && args[0] == "--process-supervisor")
-            return ProcessSupervisor.Run(args[1]);
+        string? supervisorRequestPath = ResolveSupervisorRequestPath(args, Environment.CurrentDirectory);
+        if (supervisorRequestPath is not null)
+            return ProcessSupervisor.Run(supervisorRequestPath);
 
         if (args.Length > 1 && args[0] == "--self-test-child-write")
         {
@@ -42,6 +43,15 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         Application.Run(new SetupForm());
         return 0;
+    }
+
+    internal static string? ResolveSupervisorRequestPath(IReadOnlyList<string> args, string workingDirectory)
+    {
+        if (args.Count == 2 && string.Equals(args[0], "--process-supervisor", StringComparison.Ordinal))
+            return args[1];
+        if (args.Count == 1 && string.Equals(args[0], "--process-supervisor", StringComparison.Ordinal))
+            return Path.Combine(workingDirectory, "request.json");
+        return null;
     }
 }
 
@@ -1027,6 +1037,10 @@ internal static class SelfTest
                 if (rootElement.GetProperty("background").TryGetProperty("scripts", out _)) return 21;
             }
             if (SetupForm.GetChromiumExtensionId(chromiumManifestPath) != "hhoeffbcgaeichemalnloimkgonbjndl") return 22;
+            string supervisorRequest = Path.Combine(root, "request.json");
+            if (Program.ResolveSupervisorRequestPath(new[] { "--process-supervisor", supervisorRequest }, root) != supervisorRequest) return 200;
+            if (Program.ResolveSupervisorRequestPath(new[] { "--process-supervisor" }, root) != supervisorRequest) return 201;
+            if (Program.ResolveSupervisorRequestPath(new[] { "--other" }, root) is not null) return 202;
             if (!SetupForm.IsOwnedRegistrationPath(@"C:\EMPTY1\native-host.json", @"c:\empty1\native-host.json")) return 65;
             if (SetupForm.IsOwnedRegistrationPath(@"C:\OtherHost\native-host.json", @"C:\EMPTY1\native-host.json")) return 66;
             if (SetupForm.IsOwnedRegistrationPath(null, @"C:\EMPTY1\native-host.json")) return 67;

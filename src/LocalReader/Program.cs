@@ -241,7 +241,7 @@ internal sealed class SetupForm : Form
         key.SetValue("", manifestPath, RegistryValueKind.String);
     }
 
-    private static string GetChromiumExtensionId(string manifestPath)
+    internal static string GetChromiumExtensionId(string manifestPath)
     {
         if (!File.Exists(manifestPath))
             throw new FileNotFoundException("The separate Chromium extension package is missing.", manifestPath);
@@ -276,16 +276,14 @@ internal sealed class SetupForm : Form
             if (!File.Exists(firefoxExtension)) failures.Add("Firefox extension manifest is missing.");
             if (!File.Exists(chromiumExtension)) failures.Add("Chromium extension manifest is missing.");
 
-            CheckRegistry(@"SoftwareMozillaNativeMessagingHostscom.empty1.localreader", firefoxManifest, "Firefox", failures);
-            CheckRegistry(@"SoftwareGoogleChromeNativeMessagingHostscom.empty1.localreader", chromiumManifest, "Chrome", failures);
-            CheckRegistry(@"SoftwareMicrosoftEdgeNativeMessagingHostscom.empty1.localreader", chromiumManifest, "Edge", failures);
+            CheckRegistry(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", firefoxManifest, "Firefox", failures);
+            CheckRegistry(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", chromiumManifest, "Chrome", failures);
+            CheckRegistry(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", chromiumManifest, "Edge", failures);
 
             string report = failures.Count == 0
                 ? "EMPTY1 installation files and Firefox, Chrome, and Edge native-host registrations are present."
-                : "EMPTY1 installation needs repair:
-
-• " + string.Join("
-• ", failures);
+                : "EMPTY1 installation needs repair:" + Environment.NewLine + Environment.NewLine +
+                  "• " + string.Join(Environment.NewLine + "• ", failures);
             status.Text = report;
             MessageBox.Show(this, report, "EMPTY1 installation check",
                 MessageBoxButtons.OK, failures.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
@@ -592,6 +590,24 @@ internal static class SelfTest
         Directory.CreateDirectory(root);
         try
         {
+            string firefoxManifestPath = Path.Combine(AppContext.BaseDirectory, "Extension", "manifest.json");
+            string chromiumManifestPath = Path.Combine(AppContext.BaseDirectory, "Extension", "chromium", "manifest.json");
+            if (!File.Exists(firefoxManifestPath) || !File.Exists(chromiumManifestPath)) return 16;
+            using (var firefoxManifest = JsonDocument.Parse(File.ReadAllText(firefoxManifestPath)))
+            {
+                var rootElement = firefoxManifest.RootElement;
+                if (rootElement.GetProperty("browser_specific_settings").GetProperty("gecko").GetProperty("id").GetString() != "empty1-local-access@mozilla.org") return 17;
+                if (!rootElement.GetProperty("background").TryGetProperty("scripts", out _)) return 18;
+                if (rootElement.GetProperty("background").TryGetProperty("service_worker", out _)) return 19;
+            }
+            using (var chromiumManifest = JsonDocument.Parse(File.ReadAllText(chromiumManifestPath)))
+            {
+                var rootElement = chromiumManifest.RootElement;
+                if (rootElement.GetProperty("background").GetProperty("service_worker").GetString() != "background.js") return 20;
+                if (rootElement.GetProperty("background").TryGetProperty("scripts", out _)) return 21;
+            }
+            if (SetupForm.GetChromiumExtensionId(chromiumManifestPath) != "hhoeffbcgaeichemalnloimkgonbjndl") return 22;
+
             string file = Path.Combine(root, "folder with spaces", "sample.anyext"); Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             File.WriteAllText(file, "one\ntwo\nthree", new UTF8Encoding(false));
             var full = Reader.Read(new Request { Action = "read", Path = file }); if (!full.Ok || full.Content != "one\ntwo\nthree") return 1;

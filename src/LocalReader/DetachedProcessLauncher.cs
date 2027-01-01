@@ -310,6 +310,16 @@ internal static class DetachedProcessLauncher
                 values.Add("RegisteredTask.LastTaskResult=0x" +
                     unchecked((uint)Convert.ToInt32(task.LastTaskResult)).ToString("X8"));
                 values.Add("RegisteredTask.Enabled=" + Convert.ToString(task.Enabled));
+                values.Add("RegisteredTask.LastRunTime=" + Convert.ToString(task.LastRunTime));
+                dynamic definition = task.Definition;
+                dynamic principal = definition.Principal;
+                values.Add("Task.Principal.UserId=" + Convert.ToString(principal.UserId));
+                values.Add("Task.Principal.LogonType=" + Convert.ToString(principal.LogonType));
+                dynamic actions = definition.Actions;
+                dynamic action = actions.Item(1);
+                values.Add("Task.Action.Path=" + Convert.ToString(action.Path));
+                values.Add("Task.Action.Arguments=" + Convert.ToString(action.Arguments));
+                values.Add("Task.Action.WorkingDirectory=" + Convert.ToString(action.WorkingDirectory));
             }
         }
         catch (Exception ex) { values.Add("RegisteredTask diagnostics: " + ex.Message); }

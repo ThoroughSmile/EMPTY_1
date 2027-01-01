@@ -568,7 +568,7 @@ internal sealed class Response
 
 internal static class NativeHost
 {
-    private const int MaxRequest = 512 * 1024, MaxResponse = 1024 * 1024;
+    private const int MaxRequest = 1024 * 1024, MaxResponse = 1024 * 1024;
     public static int Process(Stream input, Stream output)
     {
         try
@@ -602,7 +602,7 @@ internal static class NativeHost
 
 internal static class Reader
 {
-    private const int MaxInput = 8 * 1024 * 1024, MaxChars = 380_000;
+    private const int MaxInput = 8 * 1024 * 1024, MaxChars = 100_000;
     public static Response Read(Request request)
     {
         try
@@ -706,6 +706,11 @@ internal static class SelfTest
             File.WriteAllText(file, "one\ntwo\nthree", new UTF8Encoding(false));
             var full = Reader.Read(new Request { Action = "read", Path = file }); if (!full.Ok || full.Content != "one\ntwo\nthree") return 1;
             var range = Reader.Read(new Request { Action = "read", Path = file, StartLine = 2, EndLine = 3 }); if (!range.Ok || range.Content != "two\nthree") return 2;
+            string unicodeFile = Path.Combine(root, "long-unicode.txt");
+            File.WriteAllText(unicodeFile, new string('é', 130_000), new UTF8Encoding(false));
+            var boundedRead = Reader.Read(new Request { Action = "read", Path = unicodeFile });
+            if (!boundedRead.Ok || !boundedRead.Truncated || boundedRead.Content?.Length != 100_000) return 42;
+            if (JsonSerializer.SerializeToUtf8Bytes(boundedRead).Length >= 1024 * 1024) return 43;
             if (Reader.Read(new Request { Action = "read", Path = "relative.txt" }).Ok) return 3;
             string binary = Path.Combine(root, "x.bin"); File.WriteAllBytes(binary, new byte[] { 0, 1, 0, 255 }); if (Reader.Read(new Request { Action = "read", Path = binary }).Ok) return 4;
             string runtimeSource = Path.Combine(root, "runtime-source"); Directory.CreateDirectory(runtimeSource);
@@ -914,9 +919,13 @@ internal static class SelfTest
 
 internal static class DevelopmentTools
 {
-    private const int MaxTextChars = 380_000;
+    private const int MaxTextChars = 35_000;
     private const int MaxSearchFiles = 5000;
-    private const int MaxSearchMatches = 250;
+    private const int MaxSearchMatches = 100;
+    private const int MaxListEntries = 150;
+    private const int MaxListedPathChars = 350;
+    private const int MaxSearchPathChars = 400;
+    private const int MaxSearchExcerptChars = 300;
 
     public static Response Execute(Request request)
     {
@@ -988,21 +997,26 @@ internal static class DevelopmentTools
             IgnoreInaccessible = true,
             ReturnSpecialDirectories = false
         };
+        bool truncated = false;
         foreach (string directory in Directory.EnumerateDirectories(path, "*", options))
         {
-            entries.Add("[DIR] " + Path.GetRelativePath(path, directory));
-            if (entries.Count >= 1000) break;
+            string relative = Path.GetRelativePath(path, directory);
+            if (relative.Length > MaxListedPathChars) { relative = relative[..MaxListedPathChars]; truncated = true; }
+            entries.Add("[DIR] " + relative);
+            if (entries.Count >= MaxListEntries) { truncated = true; break; }
         }
-        if (entries.Count < 1000)
+        if (entries.Count < MaxListEntries)
         {
             foreach (string file in Directory.EnumerateFiles(path, "*", options))
             {
                 var info = new FileInfo(file);
-                entries.Add("[FILE] " + Path.GetRelativePath(path, file) + " (" + info.Length.ToString("N0") + " bytes)");
-                if (entries.Count >= 1000) break;
+                string relative = Path.GetRelativePath(path, file);
+                if (relative.Length > MaxListedPathChars) { relative = relative[..MaxListedPathChars]; truncated = true; }
+                entries.Add("[FILE] " + relative + " (" + info.Length.ToString("N0") + " bytes)");
+                if (entries.Count >= MaxListEntries) { truncated = true; break; }
             }
         }
-        return new Response { Ok = true, Path = path, Items = entries.ToArray(), Truncated = entries.Count >= 1000 };
+        return new Response { Ok = true, Path = path, Items = entries.ToArray(), Truncated = truncated };
     }
 
     private static Response Search(Request request)
@@ -1037,8 +1051,10 @@ internal static class DevelopmentTools
                     int index = lines[i].IndexOf(query, StringComparison.OrdinalIgnoreCase);
                     if (index < 0) continue;
                     string excerpt = lines[i].Trim();
-                    if (excerpt.Length > 400) excerpt = excerpt[..400];
-                    matches.Add(Path.GetRelativePath(root, file) + ":" + (i + 1) + ": " + excerpt);
+                    if (excerpt.Length > MaxSearchExcerptChars) excerpt = excerpt[..MaxSearchExcerptChars];
+                    string relative = Path.GetRelativePath(root, file);
+                    if (relative.Length > MaxSearchPathChars) { relative = relative[..MaxSearchPathChars]; truncated = true; }
+                    matches.Add(relative + ":" + (i + 1) + ": " + excerpt);
                     if (matches.Count >= MaxSearchMatches) { truncated = true; break; }
                 }
             }
@@ -1375,10 +1391,17 @@ internal static class WorkspacePolicy
         if (action is "run" or "start" or "build" or "test" or "debug")
         {
             Add(request.WorkingDirectory);
-            if (!string.IsNullOrWhiteSpace(request.FileName) && Path.IsPathFullyQualified(request.FileName))
-                Add(request.FileName);
-            else if (!string.IsNullOrWhiteSpace(request.Path) && Path.IsPathFullyQualified(request.Path))
-                Add(request.Path);
+            string executable = request.FileName ?? request.Path ?? "";
+            if (Path.IsPathFullyQualified(executable))
+                Add(executable);
+            else if (!string.IsNullOrWhiteSpace(executable) && !Path.IsPathRooted(executable) &&
+                     (executable.Contains(Path.DirectorySeparatorChar) || executable.Contains(Path.AltDirectorySeparatorChar)))
+            {
+                string workingDirectory = Path.IsPathFullyQualified(request.WorkingDirectory)
+                    ? request.WorkingDirectory
+                    : Environment.CurrentDirectory;
+                Add(Path.Combine(workingDirectory, executable));
+            }
         }
         if (action is "status" or "output" or "stop")
             Add(ProcessSupervisor.GetWorkingDirectory(request.JobId));
@@ -1681,7 +1704,7 @@ internal static class ProcessSupervisor
         return new Response { Ok = true, JobId = request.JobId, ProcessState = "stopRequested", Content = "A stop request was sent." };
     }
 
-    private const int MaxLogChars = 60_000;
+    private const int MaxLogChars = 30_000;
     private const int MaxLogBytes = 2 * 1024 * 1024;
 
     private static async Task<bool> CopyBoundedAsync(Stream input, Stream output, int maxBytes)

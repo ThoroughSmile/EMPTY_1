@@ -17,6 +17,7 @@
   let activeUserText = "";
   let activeConversation = new URL(location.href).pathname;
   let statusElement = null;
+  let statusTimer = null;
   let hostReady = false;
 
   function roleOf(node) {
@@ -38,16 +39,27 @@
       statusElement.setAttribute("role", "status");
       statusElement.setAttribute("aria-live", "polite");
       Object.assign(statusElement.style, {
-        position: "fixed", right: "14px", bottom: "14px", zIndex: "2147483647",
-        maxWidth: "390px", padding: "10px 14px", borderRadius: "8px",
+        position: "fixed", top: "12px", right: "12px", zIndex: "2147483647",
+        maxWidth: "320px", padding: "8px 12px", borderRadius: "8px",
         background: "#202124", color: "#fff", font: "12px/1.45 sans-serif",
-        boxShadow: "0 3px 18px rgba(0,0,0,.35)", opacity: ".97",
+        boxShadow: "0 3px 18px rgba(0,0,0,.28)", opacity: ".97",
         pointerEvents: "none", whiteSpace: "pre-wrap", borderLeft: "4px solid #d69e2e"
       });
       document.body?.appendChild(statusElement);
     }
+    const currentElement = statusElement;
     statusElement.textContent = "EMPTY1 · " + message;
     statusElement.style.borderLeftColor = isError ? "#e05252" : (hostReady ? "#38a169" : "#d69e2e");
+
+    // Status is a transient toast, not a permanent overlay. A new status replaces
+    // the previous timer; errors remain visible slightly longer for diagnosis.
+    if (statusTimer !== null) clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      if (statusElement !== currentElement) return;
+      currentElement.remove();
+      statusElement = null;
+      statusTimer = null;
+    }, isError ? 8000 : 4200);
   }
 
   function findComposer() {

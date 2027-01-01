@@ -111,6 +111,26 @@ internal static class DetachedProcessLauncher
             }, "create");
 
             RunSchtasks(new[] { "/Run", "/TN", taskName }, "start");
+
+            // Do not leave a delayed one-time task behind if Windows accepted
+            // registration but never launched the worker.
+            string statePath = Path.Combine(Path.GetDirectoryName(requestPath)!, "state.json");
+            DateTime deadline = DateTime.UtcNow.AddSeconds(12);
+            while (DateTime.UtcNow < deadline && !File.Exists(statePath))
+                Thread.Sleep(100);
+
+            if (!File.Exists(statePath))
+                throw new InvalidOperationException("Windows accepted the scheduled task but the EMPTY1 supervisor did not start within 12 seconds.");
+
+            string state = File.ReadAllText(statePath);
+            if (state.Contains("\"Status\":\"failed\"", StringComparison.OrdinalIgnoreCase))
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(state);
+                string? workerError = document.RootElement.TryGetProperty("Error", out var errorValue)
+                    ? errorValue.GetString()
+                    : null;
+                throw new InvalidOperationException("The scheduled EMPTY1 supervisor failed: " + (workerError ?? "Unknown worker error."));
+            }
             return 0;
         }
         catch
@@ -127,6 +147,7 @@ internal static class DetachedProcessLauncher
         {
             FileName = executable,
             UseShellExecute = false,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true
@@ -135,6 +156,7 @@ internal static class DetachedProcessLauncher
 
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Windows Task Scheduler utility did not start.");
+        process.StandardInput.Close();
         Task<string> stdout = process.StandardOutput.ReadToEndAsync();
         Task<string> stderr = process.StandardError.ReadToEndAsync();
         if (!process.WaitForExit(20000))

@@ -1145,8 +1145,8 @@ internal static class DevelopmentTools
         else
         {
             if (File.Exists(destination)) return Response.Fail("Destination is a file.");
-            if (WorkspacePolicy.IsWithin(destination, source))
-                return Response.Fail("A directory cannot be copied or moved into itself or one of its subdirectories.");
+            if (WorkspacePolicy.IsWithin(destination, source) || WorkspacePolicy.IsWithin(source, destination))
+                return Response.Fail("A directory cannot be copied or moved into itself, one of its subdirectories, or an ancestor directory.");
             if (Directory.Exists(destination) && !request.Overwrite) return Response.Fail("Destination directory already exists.");
             if (Directory.Exists(destination)) Directory.Delete(destination, true);
             if (move) Directory.Move(source, destination);

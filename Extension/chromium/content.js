@@ -191,9 +191,17 @@
 
   function scanMessages() {
     if (activeConversation !== location.href) {
+      const previousPath = new URL(activeConversation).pathname;
+      const nextPath = new URL(location.href).pathname;
+      const newConversationWasCreated = previousPath === "/" && /^\/c\//.test(nextPath);
+      if (newConversationWasCreated) {
+        // ChatGPT changes "/" to "/c/<id>" after accepting the first submitted message.
+        for (const submission of pendingSubmissions) submission.href = location.href;
+      } else {
+        pendingSubmissions.length = 0;
+      }
       activeConversation = location.href;
       activeUser = null;
-      pendingSubmissions.length = 0;
       for (const node of document.querySelectorAll(messageSelector)) {
         const role = roleOf(node);
         if (role === "user") knownUsers.add(node);

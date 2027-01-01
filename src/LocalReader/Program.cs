@@ -24,6 +24,12 @@ internal static class Program
         if (args.Length > 1 && args[0] == "--process-supervisor")
             return ProcessSupervisor.Run(args[1]);
 
+        if (args.Length > 1 && args[0] == "--self-test-child-write")
+        {
+            File.WriteAllText(args[1], "EMPTY1_NATIVE_BACKGROUND_OK", new UTF8Encoding(false));
+            return 0;
+        }
+
         // Browser native messaging arguments select the stdio protocol.
         if (args.Length > 0)
             return NativeHost.Process(Console.OpenStandardInput(), Console.OpenStandardOutput());
@@ -638,7 +644,8 @@ internal static class SelfTest
             // Launch the actual published executable with Firefox's documented arguments,
             // then exchange a length-prefixed request over the inherited standard streams.
             if (!NativeHostProcessTest(root, file)) return 12;
-            if (!NativeHostBackgroundProcessTest(root)) return 14;
+            int backgroundTest = NativeHostBackgroundProcessTest(root);
+            if (backgroundTest != 0) return backgroundTest;
             string elevationRequestPath = Path.Combine(root, "elevation.request.json");
             if (ElevatedRunner.ResponsePathFor(elevationRequestPath) != Path.Combine(root, "elevation.request.response.json")) return 15;
             int developmentTests = DevelopmentToolsSelfTest.Run();
@@ -706,17 +713,16 @@ internal static class SelfTest
         catch { return false; }
     }
 
-    private static bool NativeHostBackgroundProcessTest(string root)
+    private static int NativeHostBackgroundProcessTest(string root)
     {
         try
         {
             string completedFile = Path.Combine(root, "native-host-background-complete.txt");
-            string command = "echo EMPTY1_NATIVE_BACKGROUND_OK>\"" + completedFile + "\"";
             var requestObject = new Request
             {
                 Action = "start",
-                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
-                Arguments = new[] { "/d", "/c", command },
+                FileName = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the self-test executable."),
+                Arguments = new[] { "--self-test-child-write", completedFile },
                 WorkingDirectory = root,
                 TimeoutMs = 15000
             };
@@ -729,7 +735,7 @@ internal static class SelfTest
             File.WriteAllText(hostManifest, "{}");
             var start = new ProcessStartInfo
             {
-                FileName = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the current executable."),
+                FileName = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the self-test executable."),
                 UseShellExecute = false,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
@@ -740,7 +746,7 @@ internal static class SelfTest
             start.ArgumentList.Add("empty1-local-access@mozilla.org");
 
             using var host = Process.Start(start);
-            if (host is null) return false;
+            if (host is null) return 141;
             host.StandardInput.BaseStream.Write(frame);
             host.StandardInput.BaseStream.Flush();
             host.StandardInput.Close();
@@ -748,30 +754,36 @@ internal static class SelfTest
             Span<byte> header = stackalloc byte[4];
             ReadExactly(host.StandardOutput.BaseStream, header);
             int responseSize = BinaryPrimitives.ReadInt32LittleEndian(header);
-            if (responseSize < 2 || responseSize > 900 * 1024) return false;
+            if (responseSize < 2 || responseSize > 900 * 1024) return 142;
             var responseBytes = new byte[responseSize];
             ReadExactly(host.StandardOutput.BaseStream, responseBytes);
-            if (!host.WaitForExit(5000) || host.ExitCode != 0) return false;
+            if (!host.WaitForExit(5000) || host.ExitCode != 0) return 143;
 
             var started = JsonSerializer.Deserialize<Response>(responseBytes,
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (started is null || !started.Ok || string.IsNullOrWhiteSpace(started.JobId)) return false;
+            if (started is null) return 144;
+            if (!started.Ok)
+                return started.Error?.Contains("detached background worker", StringComparison.OrdinalIgnoreCase) == true ? 145 : 146;
+            if (string.IsNullOrWhiteSpace(started.JobId)) return 147;
 
             for (int attempt = 0; attempt < 100; attempt++)
             {
                 var state = ProcessSupervisor.Status(new Request { Action = "status", JobId = started.JobId });
                 if (state.ProcessState == "completed")
                     return File.Exists(completedFile) &&
-                        File.ReadAllText(completedFile).Contains("EMPTY1_NATIVE_BACKGROUND_OK", StringComparison.Ordinal);
-                if (state.ProcessState == "failed" || state.ProcessState == "timedOut" || state.ProcessState == "stopped")
-                    return false;
+                        File.ReadAllText(completedFile).Contains("EMPTY1_NATIVE_BACKGROUND_OK", StringComparison.Ordinal) ? 0 : 148;
+                if (state.ProcessState == "failed") return 149;
+                if (state.ProcessState == "timedOut") return 150;
+                if (state.ProcessState == "stopped") return 151;
                 Thread.Sleep(100);
             }
-            return false;
+            return 152;
         }
-        catch { return false; }
+        catch
+        {
+            return 153;
+        }
     }
-
     private static void ReadExactly(Stream stream, Span<byte> data)
     {
         int offset = 0;

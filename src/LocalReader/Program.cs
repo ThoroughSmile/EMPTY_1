@@ -1278,8 +1278,23 @@ internal static class SelfTest
             {
                 var state = ProcessSupervisor.Status(new Request { Action = "status", JobId = started.JobId });
                 if (state.ProcessState == "completed")
-                    return File.Exists(completedFile) &&
-                        File.ReadAllText(completedFile).Contains("EMPTY1_NATIVE_BACKGROUND_OK", StringComparison.Ordinal) ? 0 : 148;
+                {
+                    if (!File.Exists(completedFile) ||
+                        !File.ReadAllText(completedFile).Contains("EMPTY1_NATIVE_BACKGROUND_OK", StringComparison.Ordinal))
+                        return 148;
+
+                    string jobsRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EMPTY1", "Jobs");
+                    string requestPath = Path.Combine(jobsRoot, started.JobId, "request.json");
+                    var storedRequest = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath),
+                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    if (!string.IsNullOrWhiteSpace(storedRequest?.ScheduledTaskName) &&
+                        DetachedProcessLauncher.IsScheduledTaskRegistered(storedRequest.ScheduledTaskName))
+                    {
+                        WriteDiagnostic("The Task Scheduler fallback task was still registered after the background job completed.");
+                        return 154;
+                    }
+                    return 0;
+                }
                 if (state.ProcessState == "failed")
                 {
                     WriteDiagnostic("Background supervisor state failure: " + (state.Content ?? "(no error details)"));

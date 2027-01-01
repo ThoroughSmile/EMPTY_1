@@ -1,20 +1,23 @@
 using System.ComponentModel;
-using System.Diagnostics;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 
 namespace EMPTY1.LocalReader;
 
-// Prefer a direct Windows breakaway. Some browsers and managed runners deny
-// CREATE_BREAKAWAY_FROM_JOB; in that case Task Scheduler launches the worker
-// outside the one-shot native-host process job under the current user.
+// Prefer direct Windows breakaway. When the browser's Job Object forbids it,
+// Task Scheduler launches the worker from its service process using the current
+// interactive logon token. No account password is stored or requested.
 internal static class DetachedProcessLauncher
 {
     private const uint CreateBreakawayFromJob = 0x01000000;
     private const uint CreateNoWindow = 0x08000000;
-    private const int ErrorAccessDenied = 5;
+    private const int TaskActionExec = 0;
+    private const int TaskCreateOrUpdate = 6;
+    private const int TaskLogonInteractiveToken = 3;
+    private const int TaskRunLevelLimited = 0;
+    private const int TaskRunLevelHighest = 1;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct StartupInfo
@@ -70,14 +73,18 @@ internal static class DetachedProcessLauncher
         }
 
         int error = Marshal.GetLastWin32Error();
-        if (error != ErrorAccessDenied)
+        if (error is not (5 or 50 or 87))
             throw new Win32Exception(error,
                 "Windows could not start a detached background worker (Win32 error " + error + ").");
 
         return StartThroughTaskScheduler(executable, arguments, request, requestPath);
     }
 
-    private static int StartThroughTaskScheduler(string executable, IReadOnlyList<string> arguments, Request request, string requestPath)
+    private static int StartThroughTaskScheduler(
+        string executable,
+        IReadOnlyList<string> arguments,
+        Request request,
+        string requestPath)
     {
         string taskName = "EMPTY1-" + Guid.NewGuid().ToString("N");
         using var identity = WindowsIdentity.GetCurrent();
@@ -86,98 +93,174 @@ internal static class DetachedProcessLauncher
             throw new InvalidOperationException("Windows did not return the current account name for Task Scheduler.");
 
         request.ScheduledTaskName = taskName;
-        File.WriteAllText(requestPath, System.Text.Json.JsonSerializer.Serialize(request), new UTF8Encoding(false));
+        File.WriteAllText(requestPath, JsonSerializer.Serialize(request), new UTF8Encoding(false));
 
-        string action = Quote(executable) + " " + string.Join(" ", arguments.Select(Quote));
-        DateTime scheduleDate = DateTime.Now.AddDays(1);
-        // schtasks requires an explicit US-style date regardless of the user's locale.
-        string date = scheduleDate.ToString("MM/dd/yyyy", CultureInfo.InvariantCulture);
-        string time = "23:59";
-        string runLevel = request.RunAsAdmin || ElevatedRunner.IsElevated() ? "HIGHEST" : "LIMITED";
+        object? serviceObject = null;
+        object? rootFolderObject = null;
+        object? definitionObject = null;
+        object? actionObject = null;
+        object? registeredTaskObject = null;
+        object? runningTaskObject = null;
+        bool taskRegistered = false;
 
         try
         {
-            RunSchtasks(new[]
-            {
-                "/Create", "/TN", taskName,
-                "/TR", action,
-                "/SC", "ONCE",
-                "/ST", time,
-                "/SD", date,
-                "/RU", user,
-                "/IT",
-                "/RL", runLevel,
-                "/F"
-            }, "create");
+            Type serviceType = Type.GetTypeFromProgID("Schedule.Service", throwOnError: true)
+                ?? throw new InvalidOperationException("Windows Task Scheduler COM service is unavailable.");
+            serviceObject = Activator.CreateInstance(serviceType)
+                ?? throw new InvalidOperationException("Could not create the Windows Task Scheduler connection.");
 
-            RunSchtasks(new[] { "/Run", "/TN", taskName }, "start");
+            dynamic service = serviceObject;
+            service.Connect();
+            rootFolderObject = service.GetFolder("\\");
+            dynamic rootFolder = rootFolderObject;
 
-            // Do not leave a delayed one-time task behind if Windows accepted
-            // registration but never launched the worker.
+            definitionObject = service.NewTask(0);
+            dynamic definition = definitionObject;
+            dynamic registration = definition.RegistrationInfo;
+            registration.Description = "EMPTY1 detached local development job";
+            registration.Author = "EMPTY1";
+
+            dynamic principal = definition.Principal;
+            principal.UserId = user;
+            principal.LogonType = TaskLogonInteractiveToken;
+            principal.RunLevel = request.RunAsAdmin || ElevatedRunner.IsElevated()
+                ? TaskRunLevelHighest
+                : TaskRunLevelLimited;
+
+            dynamic settings = definition.Settings;
+            settings.Enabled = true;
+            settings.Hidden = true;
+            settings.StartWhenAvailable = true;
+            settings.AllowDemandStart = true;
+            settings.ExecutionTimeLimit = "PT0S";
+            settings.DisallowStartIfOnBatteries = false;
+            settings.StopIfGoingOnBatteries = false;
+            settings.MultipleInstances = 2;
+
+            actionObject = definition.Actions.Create(TaskActionExec);
+            dynamic action = actionObject;
+            action.Path = executable;
+            action.Arguments = string.Join(" ", arguments.Select(Quote));
+            action.WorkingDirectory = Environment.CurrentDirectory;
+
+            registeredTaskObject = rootFolder.RegisterTaskDefinition(
+                taskName,
+                definition,
+                TaskCreateOrUpdate,
+                user,
+                null,
+                TaskLogonInteractiveToken,
+                null);
+            taskRegistered = true;
+
+            dynamic registeredTask = registeredTaskObject;
+            runningTaskObject = registeredTask.Run(null);
+            dynamic runningTask = runningTaskObject;
+            int processId = 0;
+            try { processId = Convert.ToInt32(runningTask.EnginePID); }
+            catch { }
+
+            // Do not report success merely because Task Scheduler accepted the
+            // registration. The supervisor must start and publish its first state.
             string statePath = Path.Combine(Path.GetDirectoryName(requestPath)!, "state.json");
-            DateTime deadline = DateTime.UtcNow.AddSeconds(8);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
             while (DateTime.UtcNow < deadline && !File.Exists(statePath))
                 Thread.Sleep(100);
 
             if (!File.Exists(statePath))
-                throw new InvalidOperationException("Windows accepted the scheduled task but the EMPTY1 supervisor did not start within 8 seconds.");
+                throw new InvalidOperationException("Task Scheduler accepted the worker but it did not publish a startup status within 10 seconds.");
 
-            string state = File.ReadAllText(statePath);
-            if (state.Contains("\"Status\":\"failed\"", StringComparison.OrdinalIgnoreCase))
+            using var state = JsonDocument.Parse(File.ReadAllText(statePath));
+            string? status = state.RootElement.TryGetProperty("Status", out var statusValue)
+                ? statusValue.GetString()
+                : null;
+            if (string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase))
             {
-                using var document = System.Text.Json.JsonDocument.Parse(state);
-                string? workerError = document.RootElement.TryGetProperty("Error", out var errorValue)
+                string? workerError = state.RootElement.TryGetProperty("Error", out var errorValue)
                     ? errorValue.GetString()
                     : null;
-                throw new InvalidOperationException("The scheduled EMPTY1 supervisor failed: " + (workerError ?? "Unknown worker error."));
+                throw new InvalidOperationException("The scheduled EMPTY1 supervisor failed: " +
+                    (workerError ?? "Unknown worker error."));
             }
-            return 0;
+
+            return processId;
         }
-        catch
+        catch (Exception ex)
         {
-            DeleteScheduledTask(taskName);
-            throw;
+            if (taskRegistered) DeleteScheduledTask(taskName);
+            throw new InvalidOperationException(
+                "Windows denied direct background-process detachment and the password-free Task Scheduler fallback failed: " +
+                ex.Message, ex);
+        }
+        finally
+        {
+            Release(runningTaskObject);
+            Release(registeredTaskObject);
+            Release(actionObject);
+            Release(definitionObject);
+            Release(rootFolderObject);
+            Release(serviceObject);
         }
     }
 
-    private static void RunSchtasks(IEnumerable<string> arguments, string operation)
+    public static bool IsScheduledTaskRegistered(string? taskName)
     {
-        string executable = Path.Combine(Environment.SystemDirectory, "schtasks.exe");
-        var start = new ProcessStartInfo
-        {
-            FileName = executable,
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        foreach (string argument in arguments) start.ArgumentList.Add(argument);
+        if (string.IsNullOrWhiteSpace(taskName) ||
+            !taskName.StartsWith("EMPTY1-", StringComparison.Ordinal))
+            return false;
 
-        using var process = Process.Start(start)
-            ?? throw new InvalidOperationException("Windows Task Scheduler utility did not start.");
-        process.StandardInput.Close();
-        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
-        Task<string> stderr = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(20000))
+        object? serviceObject = null;
+        object? rootFolderObject = null;
+        object? taskObject = null;
+        try
         {
-            try { process.Kill(true); } catch { }
-            throw new TimeoutException("Windows Task Scheduler did not " + operation + " the EMPTY1 background task within 20 seconds.");
+            Type? serviceType = Type.GetTypeFromProgID("Schedule.Service");
+            if (serviceType is null) return false;
+            serviceObject = Activator.CreateInstance(serviceType);
+            if (serviceObject is null) return false;
+            dynamic service = serviceObject;
+            service.Connect();
+            rootFolderObject = service.GetFolder("\\");
+            dynamic rootFolder = rootFolderObject;
+            taskObject = rootFolder.GetTask(taskName);
+            return taskObject is not null;
         }
-
-        string output = stdout.GetAwaiter().GetResult().Trim();
-        string error = stderr.GetAwaiter().GetResult().Trim();
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException("Windows Task Scheduler could not " + operation + " the EMPTY1 background task (exit code " +
-                process.ExitCode + "). " + (error.Length > 0 ? error : output));
+        catch (COMException) { return false; }
+        finally
+        {
+            Release(taskObject);
+            Release(rootFolderObject);
+            Release(serviceObject);
+        }
     }
 
     public static void DeleteScheduledTask(string? taskName)
     {
-        if (string.IsNullOrWhiteSpace(taskName) || !taskName.StartsWith("EMPTY1-", StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(taskName) ||
+            !taskName.StartsWith("EMPTY1-", StringComparison.Ordinal))
             return;
-        try { RunSchtasks(new[] { "/Delete", "/TN", taskName, "/F" }, "remove"); }
+
+        object? serviceObject = null;
+        object? rootFolderObject = null;
+        try
+        {
+            Type? serviceType = Type.GetTypeFromProgID("Schedule.Service");
+            if (serviceType is null) return;
+            serviceObject = Activator.CreateInstance(serviceType);
+            if (serviceObject is null) return;
+            dynamic service = serviceObject;
+            service.Connect();
+            rootFolderObject = service.GetFolder("\\");
+            dynamic rootFolder = rootFolderObject;
+            rootFolder.DeleteTask(taskName, 0);
+        }
         catch { }
+        finally
+        {
+            Release(rootFolderObject);
+            Release(serviceObject);
+        }
     }
 
     private static string Quote(string value)
@@ -202,5 +285,14 @@ internal static class DetachedProcessLauncher
         result.Append('\\', backslashes * 2);
         result.Append('"');
         return result.ToString();
+    }
+
+    private static void Release(object? value)
+    {
+        if (value is not null && Marshal.IsComObject(value))
+        {
+            try { Marshal.FinalReleaseComObject(value); }
+            catch { }
+        }
     }
 }

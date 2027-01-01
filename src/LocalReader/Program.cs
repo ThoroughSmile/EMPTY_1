@@ -148,6 +148,7 @@ internal sealed class SetupForm : Form
             stagingHome = Path.Combine(parentDirectory, ".EMPTY1-LocalAccess.installing-" + installSuffix);
             backupHome = Path.Combine(parentDirectory, ".EMPTY1-LocalAccess.backup-" + installSuffix);
 
+            EnsureNativeHostRegistrationsAvailable(previousHome);
             previousRegistrations = CaptureNativeHostRegistrations();
             var stagedRegistrations = new List<(string Key, string Manifest)>();
             string finalHostExecutable = Path.Combine(newHome, "Runtime", Path.GetFileName(sourceExe));
@@ -322,6 +323,37 @@ internal sealed class SetupForm : Form
         key.SetValue("", manifestPath, RegistryValueKind.String);
     }
 
+    internal static bool IsRegistrationReplaceable(bool keyExists, string? registeredManifest, string? previousManifest) =>
+        !keyExists || IsOwnedRegistrationPath(registeredManifest, previousManifest ?? "");
+
+    private static void EnsureNativeHostRegistrationsAvailable(string? previousHome)
+    {
+        foreach (string keyPath in NativeHostRegistrationKeys)
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(keyPath, false);
+            if (key is null) continue;
+
+            string? previousManifest = null;
+            if (!string.IsNullOrWhiteSpace(previousHome))
+            {
+                previousManifest = keyPath.Contains(@"Mozilla\NativeMessagingHosts", StringComparison.OrdinalIgnoreCase)
+                    ? Path.Combine(previousHome, "native-host-firefox.json")
+                    : Path.Combine(previousHome, "native-host-chromium.json");
+            }
+
+            string? registeredManifest = key.GetValue("") as string;
+            if (!IsRegistrationReplaceable(true, registeredManifest, previousManifest))
+            {
+                throw new InvalidOperationException(
+                    "EMPTY1 did not change the existing browser native-host registration because it is not owned by the previously saved EMPTY1 installation:" +
+                    Environment.NewLine + keyPath + Environment.NewLine +
+                    (string.IsNullOrWhiteSpace(registeredManifest) ? "(missing manifest path)" : registeredManifest) +
+                    Environment.NewLine + Environment.NewLine +
+                    "Remove or repair that existing registration outside EMPTY1 before installing this host name.");
+            }
+        }
+    }
+
     private static readonly string[] NativeHostRegistrationKeys =
     {
         @"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader",
@@ -382,14 +414,16 @@ internal sealed class SetupForm : Form
             using var key = Registry.CurrentUser.OpenSubKey(keyPath, false);
             if (key is null) return true;
             string? registeredManifest = key.GetValue("") as string;
-            if (!string.IsNullOrWhiteSpace(registeredManifest) &&
-                !IsOwnedRegistrationPath(registeredManifest, expectedManifest))
+            if (!IsOwnedRegistrationPath(registeredManifest, expectedManifest))
                 return false;
 
             Registry.CurrentUser.DeleteSubKeyTree(keyPath, false);
             return true;
         }
-        catch (ArgumentException) { return true; }
+        catch (ArgumentException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (SecurityException) { return false; }
+        catch (IOException) { return false; }
     }
 
     internal static void PrepareInstallFiles(
@@ -965,6 +999,10 @@ internal static class SelfTest
             if (!SetupForm.IsOwnedRegistrationPath(@"C:\EMPTY1\native-host.json", @"c:\empty1\native-host.json")) return 65;
             if (SetupForm.IsOwnedRegistrationPath(@"C:\OtherHost\native-host.json", @"C:\EMPTY1\native-host.json")) return 66;
             if (SetupForm.IsOwnedRegistrationPath(null, @"C:\EMPTY1\native-host.json")) return 67;
+            if (!SetupForm.IsRegistrationReplaceable(false, null, null)) return 86;
+            if (!SetupForm.IsRegistrationReplaceable(true, @"C:\EMPTY1\native-host.json", @"C:\EMPTY1\native-host.json")) return 87;
+            if (SetupForm.IsRegistrationReplaceable(true, null, @"C:\EMPTY1\native-host.json")) return 88;
+            if (SetupForm.IsRegistrationReplaceable(true, @"C:\OtherHost\native-host.json", @"C:\EMPTY1\native-host.json")) return 89;
 
             string installSource = Path.Combine(root, "install-source");
             Directory.CreateDirectory(Path.Combine(installSource, "fr"));

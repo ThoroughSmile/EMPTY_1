@@ -568,7 +568,7 @@ internal sealed class Response
 
 internal static class NativeHost
 {
-    private const int MaxRequest = 1024 * 1024, MaxResponse = 1024 * 1024;
+    private const int MaxRequest = 1024 * 1024 - 4, MaxResponse = 1024 * 1024 - 4;
     public static int Process(Stream input, Stream output)
     {
         try
@@ -941,6 +941,10 @@ internal static class DevelopmentTools
                 request.WorkingDirectory = Path.GetFullPath(request.WorkingDirectory);
                 if (!Directory.Exists(request.WorkingDirectory))
                     return Response.Fail("Working directory does not exist: " + request.WorkingDirectory);
+
+                string executable = request.FileName ?? request.Path ?? "";
+                if (Path.IsPathRooted(executable) && !Path.IsPathFullyQualified(executable))
+                    return Response.Fail("Use a fully qualified executable path, not a drive-relative path such as C:tool.exe.");
             }
 
             if (!WorkspacePolicy.Authorize(request, out var reason))
@@ -1141,6 +1145,8 @@ internal static class DevelopmentTools
         else
         {
             if (File.Exists(destination)) return Response.Fail("Destination is a file.");
+            if (WorkspacePolicy.IsWithin(destination, source))
+                return Response.Fail("A directory cannot be copied or moved into itself or one of its subdirectories.");
             if (Directory.Exists(destination) && !request.Overwrite) return Response.Fail("Destination directory already exists.");
             if (Directory.Exists(destination)) Directory.Delete(destination, true);
             if (move) Directory.Move(source, destination);
@@ -1335,14 +1341,26 @@ internal static class WorkspacePolicy
 
     private static string ResolveLinks(string path)
     {
-        string fullPath = Path.GetFullPath(path);
-        string volumeRoot = Path.GetPathRoot(fullPath)
+        // Do not normalize ".." before examining each component. A path such as
+        // root\junction-to-outside\..\file can otherwise be lexically collapsed
+        // back under root before the junction is resolved.
+        if (!Path.IsPathFullyQualified(path))
+            throw new ArgumentException("Path must be fully qualified.", nameof(path));
+
+        string volumeRoot = Path.GetPathRoot(path)
             ?? throw new ArgumentException("Path has no filesystem root.", nameof(path));
         string current = volumeRoot;
-        string remainder = fullPath[volumeRoot.Length..];
+        string remainder = path[volumeRoot.Length..];
         foreach (string segment in remainder.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
                      StringSplitOptions.RemoveEmptyEntries))
         {
+            if (segment == ".") continue;
+            if (segment == "..")
+            {
+                current = Directory.GetParent(current)?.FullName ?? current;
+                continue;
+            }
+
             current = Path.Combine(current, segment);
             FileSystemInfo? info = Directory.Exists(current)
                 ? new DirectoryInfo(current)
@@ -1860,6 +1878,7 @@ internal static class DevelopmentToolsSelfTest
             {
                 Directory.CreateSymbolicLink(linkPath, outsideRoot);
                 if (WorkspacePolicy.IsWithin(Path.Combine(linkPath, "escaped.txt"), root)) return 41;
+                if (WorkspacePolicy.IsWithin(Path.Combine(linkPath, "..", "escaped.txt"), root)) return 44;
             }
             catch (UnauthorizedAccessException) { }
             catch (IOException) { }

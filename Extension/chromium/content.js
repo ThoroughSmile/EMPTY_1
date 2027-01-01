@@ -532,6 +532,24 @@
     drainCommandQueue();
   }
 
+  function nativeCommandTimeoutMs(action, command) {
+    const background = action === "start" || command.background === true || command.Background === true;
+    if (background) return 30000;
+
+    if (["run", "build", "test", "debug"].includes(action)) {
+      const requested = command.timeoutMs ?? command.TimeoutMs ?? 60000;
+      const duration = Number.isFinite(Number(requested))
+        ? Math.min(600000, Math.max(1000, Number(requested)))
+        : 60000;
+      return duration + 15000;
+    }
+
+    if (["copy", "move", "delete", "list", "search"].includes(action)) return 300000;
+    if (action === "read") return 120000;
+    if (action === "ping") return 15000;
+    return 60000;
+  }
+
   function drainCommandQueue() {
     if (commandInFlight || commandQueue.length === 0) return;
 
@@ -585,8 +603,25 @@
     commandInFlight = true;
     setStatus("Detected " + action + " request. Contacting Windows…");
 
+    let responseHandled = false;
+    const nativeTimeout = setTimeout(() => {
+      if (responseHandled) return;
+      responseHandled = true;
+      returnResult([
+        "[EMPTY1 TOOL RESULT]",
+        "Operation: " + action,
+        "No response arrived from the Windows native host within " +
+          nativeCommandTimeoutMs(action, command).toLocaleString() + " ms.",
+        "The operation may still be running. EMPTY1 did not retry it automatically to avoid duplicate work."
+      ].join("\n"), true);
+    }, nativeCommandTimeoutMs(action, command));
+
     try {
       chrome.runtime.sendMessage({ type: "EMPTY1_TOOL", command }, response => {
+        if (responseHandled) return;
+        responseHandled = true;
+        clearTimeout(nativeTimeout);
+
         const lastError = chrome.runtime.lastError;
         if (lastError) {
           returnResult([
@@ -618,6 +653,9 @@
         ].join("\n"));
       });
     } catch (error) {
+      if (responseHandled) return;
+      responseHandled = true;
+      clearTimeout(nativeTimeout);
       returnResult([
         "[EMPTY1 TOOL RESULT]",
         "Operation: " + action,

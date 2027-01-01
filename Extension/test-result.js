@@ -85,7 +85,8 @@ const document = {
       style: {},
       isConnected: true,
       setAttribute() {},
-      textContent: ""
+      textContent: "",
+      remove() { this.isConnected = false; this.removed = true; }
     };
   },
   querySelector(selector) {
@@ -216,6 +217,8 @@ const returned = users[2].innerText || users[2].textContent;
 assert.ok(returned.includes("[EMPTY1 TOOL RESULT]"));
 assert.ok(returned.includes("actual local file contents"));
 assert.ok(statusNodes[0].textContent.includes("confirmed in the conversation"));
+assert.equal(statusNodes[0].isConnected, false,
+  "The EMPTY1 status toast must remove itself instead of covering the chat indefinitely.");
 assert.equal(composer.innerText, "", "The result should not remain stuck in the composer.");
 
 // The programmatically submitted result is a trusted continuation turn.

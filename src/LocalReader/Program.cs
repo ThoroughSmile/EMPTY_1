@@ -989,7 +989,11 @@ internal static class SelfTest
                 if (state.ProcessState == "completed")
                     return File.Exists(completedFile) &&
                         File.ReadAllText(completedFile).Contains("EMPTY1_NATIVE_BACKGROUND_OK", StringComparison.Ordinal) ? 0 : 148;
-                if (state.ProcessState == "failed") return 149;
+                if (state.ProcessState == "failed")
+                {
+                    WriteDiagnostic("Background supervisor state failure: " + (state.Content ?? "(no error details)"));
+                    return 149;
+                }
                 if (state.ProcessState == "timedOut") return 150;
                 if (state.ProcessState == "stopped") return 151;
                 Thread.Sleep(100);

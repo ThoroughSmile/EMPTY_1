@@ -346,10 +346,17 @@
       }
       activeConversation = currentPath;
       const activeUserIndexAtRoute = activeUser ? routeMessages.indexOf(activeUser) : -1;
+      // During the first route transition, ChatGPT may render the new user
+      // bubble with a non-matching attachment label. Keep only the newest
+      // route user eligible for the recent real-Send fallback matcher.
+      const newestRouteUser = newConversationWasCreated && pendingSubmissions.length > 0
+        ? [...routeMessages].reverse().find(node => roleOf(node) === "user")
+        : null;
       for (let i = 0; i < routeMessages.length; i++) {
         const node = routeMessages[i];
         const role = roleOf(node);
         if (role === "user" && node !== activeUser &&
+            node !== newestRouteUser &&
             !pendingSubmissions.some(submission => submissionMatches(submission, node)))
           knownUsers.add(node);
         // A response placeholder can be inserted before ChatGPT finishes adding

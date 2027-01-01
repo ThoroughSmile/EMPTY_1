@@ -694,13 +694,16 @@ internal sealed class SetupForm : Form
     {
         Directory.CreateDirectory(target);
         foreach (var file in Directory.GetFiles(source))
+        {
+            if (WorkspacePolicy.IsWithin(file, target))
+                continue;
             File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
+        }
         foreach (var directory in Directory.GetDirectories(source))
         {
-            // The install parent may itself be the package Extension folder.
-            // In that case, exclude the nested destination subtree to avoid
-            // recursively copying EMPTY1 into itself.
-            if (WorkspacePolicy.IsWithin(target, directory))
+            // Recurse through source ancestors of the destination. Skip only
+            // the destination itself and paths already inside its subtree.
+            if (WorkspacePolicy.IsWithin(directory, target))
                 continue;
             CopyDirectory(directory, Path.Combine(target, Path.GetFileName(directory)));
         }
@@ -742,7 +745,7 @@ internal static class RuntimeDeployment
             // The user may choose the extracted package directory itself as
             // the install parent. The destination then sits under a source
             // directory; do not recursively copy that destination into itself.
-            if (WorkspacePolicy.IsWithin(destinationDirectory, sourceSubdirectory))
+            if (WorkspacePolicy.IsWithin(sourceSubdirectory, destinationDirectory))
                 continue;
             CopyFiles(sourceSubdirectory, targetSubdirectory);
         }
@@ -1009,19 +1012,33 @@ internal static class SelfTest
             string newStageRuntime = Path.Combine(installedSource, ".EMPTY1-LocalAccess.installing-test", "Runtime");
             Directory.CreateDirectory(newStageRuntime);
             RuntimeDeployment.CopyFiles(installedSource, newStageRuntime);
-            if (File.ReadAllText(Path.Combine(newStageRuntime, "EMPTY1.Reader.exe")) != "package-exe") return 74;
-            if (Directory.Exists(Path.Combine(newStageRuntime, "EMPTY1-LocalAccess"))) return 75;
-            if (Directory.Exists(Path.Combine(newStageRuntime, ".EMPTY1-LocalAccess.installing-test"))) return 76;
+            if (File.ReadAllText(Path.Combine(newStageRuntime, "EMPTY1.Reader.exe")) != "package-exe") return 76;
+            if (Directory.Exists(Path.Combine(newStageRuntime, "EMPTY1-LocalAccess"))) return 77;
+            if (Directory.Exists(Path.Combine(newStageRuntime, ".EMPTY1-LocalAccess.installing-test"))) return 78;
+
+            string runtimeNestedSource = Path.Combine(root, "runtime-nested-source");
+            Directory.CreateDirectory(Path.Combine(runtimeNestedSource, "payload"));
+            File.WriteAllText(Path.Combine(runtimeNestedSource, "root.dll"), "root");
+            File.WriteAllText(Path.Combine(runtimeNestedSource, "payload", "asset.dll"), "asset");
+            string runtimeNestedTarget = Path.Combine(runtimeNestedSource, "payload", "chosen", "Runtime");
+            RuntimeDeployment.CopyFiles(runtimeNestedSource, runtimeNestedTarget);
+            if (File.ReadAllText(Path.Combine(runtimeNestedTarget, "root.dll")) != "root") return 79;
+            if (File.ReadAllText(Path.Combine(runtimeNestedTarget, "payload", "asset.dll")) != "asset") return 80;
+            if (Directory.Exists(Path.Combine(runtimeNestedTarget, "payload", "chosen"))) return 81;
 
             string extensionSource = Path.Combine(root, "extension-source");
             Directory.CreateDirectory(Path.Combine(extensionSource, "chromium"));
             File.WriteAllText(Path.Combine(extensionSource, "manifest.json"), "{}");
+            File.WriteAllText(Path.Combine(extensionSource, "background.js"), "firefox-background");
             File.WriteAllText(Path.Combine(extensionSource, "chromium", "manifest.json"), "{}");
-            string nestedExtensionTarget = Path.Combine(extensionSource, "EMPTY1-LocalAccess", "Extension");
+            File.WriteAllText(Path.Combine(extensionSource, "chromium", "content.js"), "chromium-content");
+            string nestedExtensionTarget = Path.Combine(extensionSource, "chromium", "EMPTY1-LocalAccess", "Extension");
             SetupForm.CopyDirectory(extensionSource, nestedExtensionTarget);
             if (!File.Exists(Path.Combine(nestedExtensionTarget, "manifest.json"))) return 71;
-            if (!File.Exists(Path.Combine(nestedExtensionTarget, "chromium", "manifest.json"))) return 72;
-            if (Directory.Exists(Path.Combine(nestedExtensionTarget, "EMPTY1-LocalAccess"))) return 73;
+            if (!File.Exists(Path.Combine(nestedExtensionTarget, "background.js"))) return 72;
+            if (!File.Exists(Path.Combine(nestedExtensionTarget, "chromium", "manifest.json"))) return 73;
+            if (!File.Exists(Path.Combine(nestedExtensionTarget, "chromium", "content.js"))) return 74;
+            if (Directory.Exists(Path.Combine(nestedExtensionTarget, "chromium", "EMPTY1-LocalAccess"))) return 75;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.dll")) != "managed-assembly") return 6;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "fr", "resources.dll")) != "satellite-assembly") return 7;
             if (Directory.Exists(Path.Combine(runtimeTarget, "Extension"))) return 8;

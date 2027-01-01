@@ -738,6 +738,14 @@ internal sealed class SetupForm : Form
     {
         if (!Directory.Exists(home))
             return;
+        if ((File.GetAttributes(home) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("EMPTY1 will not remove an installation directory that is a symbolic link or junction.");
+        string extensionRoot = Path.Combine(home, "Extension");
+        string runtimeRoot = Path.Combine(home, "Runtime");
+        if (Directory.Exists(extensionRoot) && DevelopmentTools.ContainsReparsePoint(extensionRoot))
+            throw new IOException("EMPTY1 cleanup stopped before deleting anything because the Extension folder contains a symbolic link or junction.");
+        if (Directory.Exists(runtimeRoot) && DevelopmentTools.ContainsReparsePoint(runtimeRoot))
+            throw new IOException("EMPTY1 cleanup stopped before deleting anything because the Runtime folder contains a symbolic link or junction.");
         string[] files =
         {
             "EMPTY1.Reader.exe",
@@ -1336,6 +1344,9 @@ internal static class SelfTest
             if (ElevatedRunner.StartupWaitTimeoutMs(new Request { Action = "run", Background = true, TimeoutMs = 0 }) != 60_000) return 97;
             if (ElevatedRunner.StartupWaitTimeoutMs(new Request { Action = "write", TimeoutMs = 0 }) != 60_000) return 98;
             if (ElevatedRunner.StartupWaitTimeoutMs(new Request { Action = "run", TimeoutMs = 0 }) != 1000) return 99;
+            DateTimeOffset processIdentitySample = DateTimeOffset.UtcNow;
+            if (!ProcessSupervisor.IsSameProcessInstance(processIdentitySample.UtcDateTime.AddMilliseconds(500), processIdentitySample)) return 100;
+            if (ProcessSupervisor.IsSameProcessInstance(processIdentitySample.UtcDateTime.AddSeconds(2), processIdentitySample)) return 101;
 
             string elevationRequestPath = Path.Combine(root, "elevation.request.json");
             if (ElevatedRunner.ResponsePathFor(elevationRequestPath) != Path.Combine(root, "elevation.request.response.json"))
@@ -1914,7 +1925,7 @@ internal static class DevelopmentTools
             string.Equals(sourceRoot, destinationRoot, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool ContainsReparsePoint(string root)
+    internal static bool ContainsReparsePoint(string root)
     {
         if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
             return true;
@@ -2154,6 +2165,40 @@ internal static class DevelopmentTools
         return RunAndCapture(request);
     }
 
+    internal const int OutputDrainGraceMs = 3000;
+
+    internal static bool WaitForOutputDrain(
+        Task standardOutputTask,
+        Task standardErrorTask,
+        Action closeStandardOutput,
+        Action closeStandardError,
+        int timeoutMs = OutputDrainGraceMs)
+    {
+        ArgumentNullException.ThrowIfNull(standardOutputTask);
+        ArgumentNullException.ThrowIfNull(standardErrorTask);
+        ArgumentNullException.ThrowIfNull(closeStandardOutput);
+        ArgumentNullException.ThrowIfNull(closeStandardError);
+
+        Task combined = Task.WhenAll(standardOutputTask, standardErrorTask);
+        Task completed = Task.WhenAny(combined, Task.Delay(Math.Clamp(timeoutMs, 1, 30_000)))
+            .GetAwaiter().GetResult();
+        if (ReferenceEquals(completed, combined))
+        {
+            combined.GetAwaiter().GetResult();
+            return false;
+        }
+
+        // A descendant can inherit the redirected handles and keep the pipes
+        // open after the requested child exits. Close both read ends and stop
+        // waiting; a native-host request must not hang beyond its process limit.
+        try { closeStandardOutput(); } catch { }
+        try { closeStandardError(); } catch { }
+        TaskDiagnostics.ObserveFailure(standardOutputTask);
+        TaskDiagnostics.ObserveFailure(standardErrorTask);
+        _ = Task.WhenAny(combined, Task.Delay(1000)).GetAwaiter().GetResult();
+        return true;
+    }
+
     internal static Response RunAndCapture(Request request)
     {
         string executable = request.FileName ?? request.Path ?? "";
@@ -2208,8 +2253,24 @@ internal static class DevelopmentTools
                 process.WaitForExit();
             }
 
-            var stdoutResult = stdoutTask.GetAwaiter().GetResult();
-            var stderrResult = stderrTask.GetAwaiter().GetResult();
+            bool outputCaptureTruncated = WaitForOutputDrain(
+                stdoutTask,
+                stderrTask,
+                () => process.StandardOutput.Close(),
+                () => process.StandardError.Close());
+            (string Text, bool Truncated) stdoutResult = stdoutTask.IsCompletedSuccessfully
+                ? stdoutTask.GetAwaiter().GetResult()
+                : ("", true);
+            (string Text, bool Truncated) stderrResult = stderrTask.IsCompletedSuccessfully
+                ? stderrTask.GetAwaiter().GetResult()
+                : ("", true);
+            string completionMessage = timedOut
+                ? "Process exceeded the " + timeout.ToString("N0") + " ms timeout and was stopped."
+                : "Process finished.";
+            if (outputCaptureTruncated)
+                completionMessage += " Output capture was closed after " + OutputDrainGraceMs.ToString("N0") +
+                    " ms because the output pipes remained open after the requested process exited. A descendant process may still be running.";
+
             return new Response
             {
                 Ok = true,
@@ -2218,8 +2279,8 @@ internal static class DevelopmentTools
                 ProcessState = timedOut ? "timedOut" : "completed",
                 Stdout = stdoutResult.Text,
                 Stderr = stderrResult.Text,
-                Truncated = stdoutResult.Truncated || stderrResult.Truncated,
-                Content = timedOut ? "Process exceeded the " + timeout.ToString("N0") + " ms timeout and was stopped." : "Process finished."
+                Truncated = outputCaptureTruncated || stdoutResult.Truncated || stderrResult.Truncated,
+                Content = completionMessage
             };
         }
         catch (System.ComponentModel.Win32Exception ex)
@@ -2766,8 +2827,15 @@ internal static class ProcessSupervisor
             }
 
             process.WaitForExit();
-            bool stdoutTruncated = outTask.GetAwaiter().GetResult();
-            bool stderrTruncated = errTask.GetAwaiter().GetResult();
+            bool outputCaptureTruncated = DevelopmentTools.WaitForOutputDrain(
+                outTask,
+                errTask,
+                () => process.StandardOutput.Close(),
+                () => process.StandardError.Close());
+            bool stdoutTruncated = outputCaptureTruncated ||
+                (outTask.IsCompletedSuccessfully && outTask.GetAwaiter().GetResult());
+            bool stderrTruncated = outputCaptureTruncated ||
+                (errTask.IsCompletedSuccessfully && errTask.GetAwaiter().GetResult());
             if (stdoutTruncated) File.WriteAllText(Path.Combine(directory, "stdout.truncated"), "1");
             if (stderrTruncated) File.WriteAllText(Path.Combine(directory, "stderr.truncated"), "1");
 
@@ -2776,6 +2844,10 @@ internal static class ProcessSupervisor
             {
                 JobId = Path.GetFileName(directory),
                 Status = stopped ? "stopped" : timedOut ? "timedOut" : "completed",
+                Error = outputCaptureTruncated
+                    ? "Output capture was closed after " + DevelopmentTools.OutputDrainGraceMs.ToString("N0") +
+                        " ms because the output pipes remained open after the requested process exited. A descendant process may still be running."
+                    : null,
                 ProcessId = process.Id,
                 SupervisorProcessId = Environment.ProcessId,
                 SupervisorStartedUtc = startedUtc,
@@ -2859,13 +2931,9 @@ internal static class ProcessSupervisor
                 try
                 {
                     using var supervisor = Process.GetProcessById(supervisorPid);
-                    double startDifference = Math.Abs((supervisor.StartTime.ToUniversalTime() -
-                        supervisorStarted.UtcDateTime).TotalSeconds);
-                    // Compare process start time to the persisted supervisor
-                    // start, not its age. A long-running build may be hours old
-                    // when it finishes; it must still exit before task cleanup.
-                    if (startDifference < 10 && !supervisor.HasExited &&
-                        !supervisor.WaitForExit(5000))
+                    // A reused PID must never make cleanup wait on an unrelated process.
+                    if (IsSameProcessInstance(supervisor.StartTime.ToUniversalTime(), supervisorStarted) &&
+                        !supervisor.HasExited && !supervisor.WaitForExit(5000))
                         return false;
                 }
                 catch (ArgumentException) { }
@@ -2877,6 +2945,9 @@ internal static class ProcessSupervisor
         }
         catch { return false; }
     }
+
+    internal static bool IsSameProcessInstance(DateTime actualStartTimeUtc, DateTimeOffset expectedStartTimeUtc) =>
+        Math.Abs((actualStartTimeUtc.ToUniversalTime() - expectedStartTimeUtc.UtcDateTime).TotalSeconds) < 1;
 
     internal static string? GetWorkingDirectory(string? jobId)
     {
@@ -2961,8 +3032,8 @@ internal static class ProcessSupervisor
                 try
                 {
                     using var process = Process.GetProcessById(pid);
-                    double ageDifference = Math.Abs((process.StartTime.ToUniversalTime() - expectedStart.UtcDateTime).TotalSeconds);
-                    if (!process.HasExited && ageDifference < 10)
+                    if (!process.HasExited &&
+                        IsSameProcessInstance(process.StartTime.ToUniversalTime(), expectedStart))
                         process.Kill(true);
                 }
                 catch (ArgumentException) { }
@@ -3055,6 +3126,23 @@ internal static class DevelopmentToolsSelfTest
         Directory.CreateDirectory(root);
         try
         {
+            var pendingPipe = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool stdoutClosed = false;
+            bool stderrClosed = false;
+            var drainWatch = Stopwatch.StartNew();
+            bool pipeDrainWasBounded = DevelopmentTools.WaitForOutputDrain(
+                pendingPipe.Task,
+                Task.CompletedTask,
+                () => { stdoutClosed = true; pendingPipe.TrySetResult(false); },
+                () => { stderrClosed = true; },
+                30);
+            if (!pipeDrainWasBounded || !stdoutClosed || !stderrClosed ||
+                !pendingPipe.Task.IsCompleted || drainWatch.ElapsedMilliseconds > 1500)
+                return 106;
+            if (DevelopmentTools.WaitForOutputDrain(
+                    Task.CompletedTask, Task.CompletedTask, () => { }, () => { }, 30))
+                return 107;
+
             string source = Path.Combine(root, "sample.txt");
             var write = DevelopmentTools.Execute(new Request { Action = "write", Path = source, Content = "alpha\nbeta\nalpha" });
             if (!write.Ok) return 21;
@@ -3315,6 +3403,45 @@ internal static class DevelopmentToolsSelfTest
                 if (WorkspacePolicy.IsWithin(rawTouched[0], root)) return 62;
                 var removeLink = DevelopmentTools.Execute(new Request { Action = "delete", Path = linkPath, Recursive = true });
                 if (!removeLink.Ok || Directory.Exists(linkPath) || !Directory.Exists(outsideRoot)) return 88;
+
+                string cleanupRoot = Path.Combine(root, "cleanup-reparse-test");
+                string cleanupOutside = Path.Combine(root, "cleanup-outside-target");
+                string cleanupExtension = Path.Combine(cleanupRoot, "Extension");
+                Directory.CreateDirectory(cleanupExtension);
+                Directory.CreateDirectory(cleanupOutside);
+                File.WriteAllText(Path.Combine(cleanupExtension, "manifest.json"), "owned");
+                string outsideManifest = Path.Combine(cleanupOutside, "manifest.json");
+                File.WriteAllText(outsideManifest, "user data");
+                string chromiumLink = Path.Combine(cleanupExtension, "chromium");
+                Directory.CreateSymbolicLink(chromiumLink, cleanupOutside);
+                bool cleanupRefused = false;
+                try { SetupForm.RemoveOwnedFiles(cleanupRoot); }
+                catch (IOException) { cleanupRefused = true; }
+                if (!cleanupRefused || !File.Exists(outsideManifest) ||
+                    File.ReadAllText(outsideManifest) != "user data" ||
+                    !File.Exists(Path.Combine(cleanupExtension, "manifest.json")))
+                    return 108;
+                Directory.Delete(chromiumLink);
+                Directory.Delete(cleanupRoot, true);
+                Directory.Delete(cleanupOutside, true);
+
+                string runtimeCleanupRoot = Path.Combine(root, "cleanup-runtime-reparse-test");
+                string runtimeCleanup = Path.Combine(runtimeCleanupRoot, "Runtime");
+                string runtimeOutside = Path.Combine(root, "cleanup-runtime-outside-target");
+                Directory.CreateDirectory(runtimeCleanup);
+                Directory.CreateDirectory(runtimeOutside);
+                string runtimeSentinel = Path.Combine(runtimeOutside, "keep.txt");
+                File.WriteAllText(runtimeSentinel, "keep");
+                Directory.CreateSymbolicLink(Path.Combine(runtimeCleanup, "linked"), runtimeOutside);
+                cleanupRefused = false;
+                try { SetupForm.RemoveOwnedFiles(runtimeCleanupRoot); }
+                catch (IOException) { cleanupRefused = true; }
+                if (!cleanupRefused || !File.Exists(runtimeSentinel) ||
+                    File.ReadAllText(runtimeSentinel) != "keep")
+                    return 109;
+                Directory.Delete(Path.Combine(runtimeCleanup, "linked"));
+                Directory.Delete(runtimeCleanupRoot, true);
+                Directory.Delete(runtimeOutside, true);
             }
             catch (UnauthorizedAccessException) { }
             catch (IOException) { }

@@ -91,7 +91,23 @@ listeners.submit[0]({target:{contains(node){return node===composer;}}});
 assert.equal(window.__EMPTY1_TEST_PENDING__().length,0,
   "Blank submit events must not create pending authorizations.");
 
- // A genuine click on ChatGPT Send is paired with the new user message content.
+const resendButton = {
+  disabled:false,
+  getAttribute(name){return name==="aria-label" ? "Resend response" : null;},
+  closest(selector){return selector==="button" ? this : null;}
+};
+composer.innerText="A draft must not make Resend look like Send";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:resendButton});
+assert.equal(window.__EMPTY1_TEST_PENDING__().length,0,
+  "Clicking a Resend button must not authorize a new user turn.");
+assert.equal(window.__EMPTY1_TEST_IS_SEND_BUTTON__(resendButton),false,
+  "The Send selector must reject labels beginning with Resend.");
+assert.equal(window.__EMPTY1_TEST_IS_SEND_BUTTON__({
+  getAttribute(name){return name==="aria-label" ? "Send message" : null;}
+}),true,"Accessible Send labels must remain supported.");
+
+// A genuine click on ChatGPT Send is paired with the new user message content.
 composer.innerText="Read the requested file";
 composer.textContent=composer.innerText;
 listeners.click[0]({target:sendButton});

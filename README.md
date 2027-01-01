@@ -22,7 +22,7 @@ Structured development-tool marker:
 
     [[EMPTY1_TOOL {"action":"read","path":"D:\\AI\\project\\README.md"}]]
 
-Existing conversation history is baselined and ignored. The extension performs a native-host health check when ChatGPT loads and displays its connection state on the page. A successful check confirms the extension, browser native messaging, Windows registry registration, and native executable are communicating.
+Existing conversation history is baselined and ignored. When ChatGPT loads, the extension performs a native-host health check and briefly displays its connection state as a transient notification; it does not keep a fixed overlay on the chat. A successful check confirms the extension, browser native messaging, Windows registry registration, and native executable are communicating.
 
 ## Supported actions
 
@@ -57,7 +57,7 @@ An operation can request administrative execution with runAsAdmin: true. Windows
 3. Select Install / Update. Choose the parent folder where EMPTY1 should be installed. The program creates EMPTY1-LocalAccess inside the selected folder.
 4. File Explorer opens the installed Extension folder. In Firefox, open about:debugging, choose This Firefox, then Load Temporary Add-on.
 5. Select manifest.json from the root of the installed Extension folder.
-6. Refresh ChatGPT. The on-page EMPTY1 status should report that the Windows native host is connected.
+6. Refresh ChatGPT. A brief EMPTY1 notification should report that the Windows native host is connected.
 
 Firefox temporary add-ons are removed after Firefox restarts. Reload the temporary add-on after restarting Firefox.
 
@@ -78,4 +78,4 @@ Run EMPTY1.Reader.exe from the extracted package. Verify installation checks the
 
 The fixed Firefox add-on ID and fixed Chromium public key authorize their respective native hosts. The extension accepts tool requests only from HTTPS ChatGPT tabs. Tool operations execute under the current Windows account's permissions.
 
-When ChatGPT loads, the status indicator verifies the browser-to-Windows native-messaging path. If the indicator says the extension loaded but the native host failed, use Install / Update and Verify installation in the Windows companion. If no indicator appears, the browser did not inject the extension into the ChatGPT tab.
+When ChatGPT loads, a transient status notification verifies the browser-to-Windows native-messaging path. If it reports that the extension loaded but the native host failed, use Install / Update and Verify installation in the Windows companion. If no notification appears, the browser may not have injected the extension into the ChatGPT tab.

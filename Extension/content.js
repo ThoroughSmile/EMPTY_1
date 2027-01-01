@@ -77,19 +77,23 @@
       : (composer.innerText || composer.textContent || "");
   }
 
-  function findSendButton() {
-    return document.querySelector('[data-testid="send-button"]') ||
-      document.querySelector('button[aria-label*="Send" i]') ||
-      document.querySelector('button[title*="Send" i]') ||
-      Array.from(document.querySelectorAll("button")).find(button => {
-        const description = [
-          button.getAttribute?.("aria-label"),
-          button.getAttribute?.("title"),
-          button.getAttribute?.("data-testid")
-        ].filter(Boolean).join(" ").toLowerCase();
-        return description.includes("send");
-      }) || null;
+  function isSendButton(button) {
+    if (!button) return false;
+    if (button.getAttribute?.("data-testid") === "send-button") return true;
+    return [
+      button.getAttribute?.("aria-label"),
+      button.getAttribute?.("title")
+    ].some(value => typeof value === "string" && /^send(?:\s|$)/i.test(value.trim()));
   }
+
+  function findSendButton() {
+    const primary = document.querySelector('[data-testid="send-button"]');
+    if (primary) return primary;
+    return Array.from(document.querySelectorAll("button")).find(isSendButton) || null;
+  }
+
+  if (window.__EMPTY1_TEST_MODE__)
+    window.__EMPTY1_TEST_IS_SEND_BUTTON__ = isSendButton;
 
   function armSubmission(source) {
     const composer = findComposer();
@@ -121,12 +125,7 @@
   function onDocumentClick(event) {
     const button = event.target?.closest?.("button");
     if (!button || button.disabled) return;
-    const description = [
-      button.getAttribute?.("aria-label"),
-      button.getAttribute?.("title"),
-      button.getAttribute?.("data-testid")
-    ].filter(Boolean).join(" ").toLowerCase();
-    if (description.includes("send"))
+    if (isSendButton(button))
       armSubmission("send-button");
   }
 

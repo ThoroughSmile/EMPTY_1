@@ -264,7 +264,11 @@ internal static class DetachedProcessLauncher
 
             if (startup.Status is null)
                 throw new InvalidOperationException(
-                    "Task Scheduler did not launch the EMPTY1 supervisor in either password-free logon mode.");
+                    "Task Scheduler did not launch the EMPTY1 supervisor in either password-free logon mode. " +
+                    DescribeTaskState(registeredTaskObject, runningTaskObject) +
+                    " Executable: " + executable +
+                    ". Arguments: " + string.Join(" ", arguments.Select(Quote)) +
+                    ". Working directory: " + Environment.CurrentDirectory + ".");
 
             if (string.Equals(startup.Status, "failed", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The scheduled EMPTY1 supervisor failed: " +
@@ -292,6 +296,38 @@ internal static class DetachedProcessLauncher
             Release(rootFolderObject);
             Release(serviceObject);
         }
+    }
+
+    private static string DescribeTaskState(object? registeredTaskObject, object? runningTaskObject)
+    {
+        var values = new List<string>();
+        try
+        {
+            if (registeredTaskObject is not null)
+            {
+                dynamic task = registeredTaskObject;
+                values.Add("RegisteredTask.State=" + Convert.ToString(task.State));
+                values.Add("RegisteredTask.LastTaskResult=0x" +
+                    unchecked((uint)Convert.ToInt32(task.LastTaskResult)).ToString("X8"));
+                values.Add("RegisteredTask.Enabled=" + Convert.ToString(task.Enabled));
+            }
+        }
+        catch (Exception ex) { values.Add("RegisteredTask diagnostics: " + ex.Message); }
+
+        try
+        {
+            if (runningTaskObject is not null)
+            {
+                dynamic running = runningTaskObject;
+                values.Add("RunningTask.State=" + Convert.ToString(running.State));
+                values.Add("RunningTask.EnginePID=" + Convert.ToString(running.EnginePID));
+                values.Add("RunningTask.Name=" + Convert.ToString(running.Name));
+                values.Add("RunningTask.Path=" + Convert.ToString(running.Path));
+            }
+        }
+        catch (Exception ex) { values.Add("RunningTask diagnostics: " + ex.Message); }
+
+        return string.Join("; ", values);
     }
 
     private static (string? Status, string? Error, int ProcessId) WaitForSupervisorStartup(

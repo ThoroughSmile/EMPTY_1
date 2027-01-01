@@ -90,7 +90,8 @@ internal static class DetachedProcessLauncher
 
         string action = Quote(executable) + " " + string.Join(" ", arguments.Select(Quote));
         DateTime scheduleDate = DateTime.Now.AddDays(1);
-        string date = scheduleDate.ToString(CultureInfo.CurrentCulture.DateTimeFormat.ShortDatePattern, CultureInfo.CurrentCulture);
+        // schtasks requires an explicit US-style date regardless of the user's locale.
+        string date = scheduleDate.ToString("MM/dd/yyyy", CultureInfo.InvariantCulture);
         string time = "23:59";
         string runLevel = request.RunAsAdmin || ElevatedRunner.IsElevated() ? "HIGHEST" : "LIMITED";
 

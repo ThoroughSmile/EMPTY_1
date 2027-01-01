@@ -204,7 +204,8 @@
       activeUser = null;
       for (const node of document.querySelectorAll(messageSelector)) {
         const role = roleOf(node);
-        if (role === "user") knownUsers.add(node);
+        if (role === "user" && !pendingSubmissions.some(submission => submissionMatches(submission, node)))
+          knownUsers.add(node);
         if (role === "assistant") baselineAssistants.add(node);
       }
     }

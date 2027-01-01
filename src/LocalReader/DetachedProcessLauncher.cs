@@ -115,12 +115,12 @@ internal static class DetachedProcessLauncher
             // Do not leave a delayed one-time task behind if Windows accepted
             // registration but never launched the worker.
             string statePath = Path.Combine(Path.GetDirectoryName(requestPath)!, "state.json");
-            DateTime deadline = DateTime.UtcNow.AddSeconds(12);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(3);
             while (DateTime.UtcNow < deadline && !File.Exists(statePath))
                 Thread.Sleep(100);
 
             if (!File.Exists(statePath))
-                throw new InvalidOperationException("Windows accepted the scheduled task but the EMPTY1 supervisor did not start within 12 seconds.");
+                throw new InvalidOperationException("Windows accepted the scheduled task but the EMPTY1 supervisor did not start within 3 seconds.");
 
             string state = File.ReadAllText(statePath);
             if (state.Contains("\"Status\":\"failed\"", StringComparison.OrdinalIgnoreCase))

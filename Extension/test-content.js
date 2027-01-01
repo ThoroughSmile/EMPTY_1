@@ -112,11 +112,26 @@ assert.equal(second.path,"D:\\AI\\logs\\latest.log");
 assert.equal(second.startLine,20);
 assert.equal(second.endLine,40);
 
+// ChatGPT can change "/" to "/c/<id>" immediately after accepting the first prompt.
+messages.length=0;
+context.location.href="https://chatgpt.com/";
+intervals[0]();
+composer.innerText="New conversation first prompt";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+context.location.href="https://chatgpt.com/c/new-conversation";
+messages.push(message("user","New conversation first prompt"));
+intervals[0]();
+messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\new-thread.txt]]'));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3,
+  "The first submitted message must survive ChatGPT assigning a new conversation URL");
+
 // Assistant content without a newly submitted user message is ignored.
 messages.length=0;
 context.location.href="https://chatgpt.com/c/another-conversation";
 intervals[0]();
 messages.push(message("assistant",'[[EMPTY1_TOOL {"action":"read","path":"D:\\\\fallback.txt"}]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2);
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3);
 console.log("EMPTY1 submission-matched detection and delayed-history tests passed.");

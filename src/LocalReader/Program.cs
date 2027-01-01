@@ -482,6 +482,7 @@ internal sealed class SetupForm : Form
             Path.Combine("Extension", "content.js"),
             Path.Combine("Extension", "test-content.js"),
             Path.Combine("Extension", "test-background.js"),
+            Path.Combine("Extension", "test-result.js"),
             Path.Combine("Extension", "chromium", "manifest.json"),
             Path.Combine("Extension", "chromium", "background.js"),
             Path.Combine("Extension", "chromium", "content.js"),
@@ -542,6 +543,11 @@ internal static class RuntimeDeployment
             if (string.Equals(Path.GetFileName(sourceSubdirectory), "Extension", StringComparison.OrdinalIgnoreCase))
                 continue;
             var targetSubdirectory = Path.Combine(destinationDirectory, Path.GetFileName(sourceSubdirectory));
+            // The user may choose the extracted package directory itself as
+            // the install parent. The destination then sits under a source
+            // directory; do not recursively copy that destination into itself.
+            if (WorkspacePolicy.IsWithin(destinationDirectory, sourceSubdirectory))
+                continue;
             CopyFiles(sourceSubdirectory, targetSubdirectory);
         }
     }
@@ -783,6 +789,19 @@ internal static class SelfTest
             string runtimeTarget = Path.Combine(root, "Runtime");
             RuntimeDeployment.CopyFiles(runtimeSource, runtimeTarget);
             if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.exe")) != "native-host") return 5;
+
+            // Reproduce the actual installer when the user selects the extracted
+            // package folder itself as the install parent (destination is nested
+            // inside the source folder and must be excluded from recursive copy).
+            string nestedSource = Path.Combine(root, "package-folder-selected");
+            Directory.CreateDirectory(Path.Combine(nestedSource, "Extension"));
+            File.WriteAllText(Path.Combine(nestedSource, "EMPTY1.Reader.exe"), "source-exe");
+            File.WriteAllText(Path.Combine(nestedSource, "EMPTY1.Reader.dll"), "source-dll");
+            Directory.CreateDirectory(Path.Combine(nestedSource, "EMPTY1-LocalAccess", "Runtime"));
+            string nestedRuntime = Path.Combine(nestedSource, "EMPTY1-LocalAccess", "Runtime");
+            RuntimeDeployment.CopyFiles(nestedSource, nestedRuntime);
+            if (File.ReadAllText(Path.Combine(nestedRuntime, "EMPTY1.Reader.exe")) != "source-exe") return 63;
+            if (Directory.Exists(Path.Combine(nestedRuntime, "EMPTY1-LocalAccess"))) return 64;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "EMPTY1.Reader.dll")) != "managed-assembly") return 6;
             if (File.ReadAllText(Path.Combine(runtimeTarget, "fr", "resources.dll")) != "satellite-assembly") return 7;
             if (Directory.Exists(Path.Combine(runtimeTarget, "Extension"))) return 8;

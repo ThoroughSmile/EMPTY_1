@@ -57,7 +57,7 @@ const chrome = {runtime:{
 const context = {
   window,document,chrome,location:{href:"https://chatgpt.com/c/test"},
   MutationObserver:FakeMutationObserver,console:{info(){},error(){}},
-  setTimeout(){return 1;},clearTimeout(){},Date,InputEvent:FakeInputEvent,
+  setTimeout(){return 1;},clearTimeout(){},Date,URL,InputEvent:FakeInputEvent,
   HTMLTextAreaElement:FakeTextArea
 };
 messages.push(message("user","Old prompt"),message("assistant",'[[EMPTY1_READ C:\\old\\one.txt]]'));

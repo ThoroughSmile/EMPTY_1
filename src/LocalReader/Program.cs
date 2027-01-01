@@ -1701,6 +1701,9 @@ internal static class DevelopmentTools
         if (WorkspacePolicy.IsWithin(destination, source) || WorkspacePolicy.IsWithin(source, destination))
             return Response.Fail("A directory cannot be copied or moved into itself, one of its subdirectories, or an ancestor directory.");
 
+        if (!move && ContainsReparsePoint(source))
+            return Response.Fail("Directory copy is refused when the source contains symbolic links or junctions. No partial copy was created.");
+
         if (move && !SameVolume(source, destination))
             return MoveDirectoryAcrossVolumes(source, destination);
 
@@ -3013,8 +3016,13 @@ internal static class DevelopmentToolsSelfTest
                 string copyTarget = Path.Combine(root, "copy-reparse-target");
                 Directory.CreateDirectory(copySource);
                 Directory.CreateSymbolicLink(Path.Combine(copySource, "outside"), outsideRoot);
-                SetupForm.CopyDirectory(copySource, copyTarget);
-                if (Directory.Exists(Path.Combine(copyTarget, "outside"))) return 84;
+                var nestedLinkCopy = DevelopmentTools.Execute(new Request
+                {
+                    Action = "copy",
+                    Path = copySource,
+                    DestinationPath = copyTarget
+                });
+                if (nestedLinkCopy.Ok || Directory.Exists(copyTarget)) return 84;
 
                 string topLevelLink = Path.Combine(root, "copy-root-link");
                 string topLevelLinkTarget = Path.Combine(root, "copy-root-link-target");

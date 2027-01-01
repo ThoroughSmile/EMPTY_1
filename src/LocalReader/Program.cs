@@ -2776,6 +2776,7 @@ internal static class ProcessSupervisor
         string directory = Path.GetDirectoryName(requestPath) ?? "";
         string statePath = Path.Combine(directory, "state.json");
         DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
+        DateTimeOffset supervisorStartedUtc = new(Process.GetCurrentProcess().StartTime.ToUniversalTime());
         int? childProcessId = null;
         try
         {
@@ -2786,7 +2787,7 @@ internal static class ProcessSupervisor
                 JobId = Path.GetFileName(directory),
                 Status = "starting",
                 SupervisorProcessId = Environment.ProcessId,
-                SupervisorStartedUtc = startedUtc,
+                SupervisorStartedUtc = supervisorStartedUtc,
                 StartedUtc = startedUtc
             });
 
@@ -2809,7 +2810,7 @@ internal static class ProcessSupervisor
                 Status = "running",
                 ProcessId = childProcessId,
                 SupervisorProcessId = Environment.ProcessId,
-                SupervisorStartedUtc = startedUtc,
+                SupervisorStartedUtc = supervisorStartedUtc,
                 StartedUtc = processStartedUtc
             });
 
@@ -2891,7 +2892,7 @@ internal static class ProcessSupervisor
                     : null,
                 ProcessId = process.Id,
                 SupervisorProcessId = Environment.ProcessId,
-                SupervisorStartedUtc = startedUtc,
+                SupervisorStartedUtc = supervisorStartedUtc,
                 ExitCode = process.ExitCode,
                 StartedUtc = processStartedUtc,
                 FinishedUtc = DateTimeOffset.UtcNow
@@ -2909,7 +2910,7 @@ internal static class ProcessSupervisor
                     Error = ex.Message,
                     ProcessId = childProcessId,
                     SupervisorProcessId = Environment.ProcessId,
-                    SupervisorStartedUtc = startedUtc,
+                    SupervisorStartedUtc = supervisorStartedUtc,
                     FinishedUtc = DateTimeOffset.UtcNow
                 });
             }
@@ -3516,7 +3517,11 @@ internal static class DevelopmentToolsSelfTest
             finally { try { Directory.Delete(outsideRoot, true); } catch { } }
             return 0;
         }
-        catch { return 33; }
+        catch (Exception ex)
+        {
+            WriteDiagnostic("Development-tool self-test exception: " + ex.ToString());
+            return 33;
+        }
         finally { try { Directory.Delete(root, true); } catch { } }
     }
 }

@@ -394,7 +394,7 @@ internal static class DetachedProcessLauncher
             {
                 try
                 {
-                    using var state = JsonDocument.Parse(File.ReadAllText(statePath));
+                    using var state = JsonDocument.Parse(ProcessSupervisor.ReadSharedText(statePath));
                     string? status = state.RootElement.TryGetProperty("Status", out var statusValue) &&
                         statusValue.ValueKind == JsonValueKind.String
                         ? statusValue.GetString()

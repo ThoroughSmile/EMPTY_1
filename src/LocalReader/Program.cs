@@ -196,10 +196,11 @@ internal sealed class SetupForm : Form
             Home = newHome;
 
             var cleanupWarnings = new List<string>();
-            if (backupCreated && Directory.Exists(backupHome))
+            if (backupCreated && backupHome is not null)
             {
-                try { Directory.Delete(backupHome, true); }
-                catch (Exception ex) { cleanupWarnings.Add("The previous files at the selected install location could not be removed: " + ex.Message); }
+                string? backupWarning = CleanupInstallationBackup(backupHome);
+                if (!string.IsNullOrWhiteSpace(backupWarning))
+                    cleanupWarnings.Add(backupWarning);
             }
 
             if (!string.IsNullOrWhiteSpace(previousHome) && !PathsEqual(previousHome, newHome))
@@ -731,6 +732,30 @@ internal sealed class SetupForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(this, ex.Message, "EMPTY1 uninstall error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    internal static string? CleanupInstallationBackup(string backupHome)
+    {
+        if (!Directory.Exists(backupHome))
+            return null;
+
+        try
+        {
+            RemoveOwnedFiles(backupHome);
+            if (!Directory.Exists(backupHome))
+                return null;
+
+            if (Directory.EnumerateFileSystemEntries(backupHome).Any())
+                return "Unrecognized or user-created files were preserved in the previous installation backup: " + backupHome;
+
+            Directory.Delete(backupHome);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return "The previous installation backup was preserved at " + backupHome +
+                " because EMPTY1 could not safely remove its owned files: " + ex.Message;
         }
     }
 
@@ -1301,6 +1326,22 @@ internal static class SelfTest
             if (Directory.Exists(Path.Combine(cleanupRoot, "Extension"))) return 46;
             if (!File.Exists(userFile) || File.ReadAllText(userFile) != "keep") return 47;
             Directory.Delete(cleanupRoot, true);
+
+            string upgradeBackup = Path.Combine(root, "upgrade-backup-preserve-test");
+            Directory.CreateDirectory(Path.Combine(upgradeBackup, "Runtime"));
+            string oldOwnedExe = Path.Combine(upgradeBackup, "EMPTY1.Reader.exe");
+            string savedUserFile = Path.Combine(upgradeBackup, "user-created-notes.txt");
+            File.WriteAllText(oldOwnedExe, "owned executable");
+            File.WriteAllText(savedUserFile, "preserve these notes");
+            string? backupWarning = SetupForm.CleanupInstallationBackup(upgradeBackup);
+            if (string.IsNullOrWhiteSpace(backupWarning) ||
+                File.Exists(oldOwnedExe) ||
+                !File.Exists(savedUserFile) ||
+                File.ReadAllText(savedUserFile) != "preserve these notes" ||
+                !Directory.Exists(upgradeBackup) ||
+                !backupWarning.Contains(upgradeBackup, StringComparison.Ordinal))
+                return 110;
+            Directory.Delete(upgradeBackup, true);
 
             string preserveRoot = Path.Combine(root, "cleanup-preserve-test");
             Directory.CreateDirectory(Path.Combine(preserveRoot, "Extension", "chromium"));
@@ -2713,7 +2754,7 @@ internal static class ProcessSupervisor
                     continue;
                 }
 
-                var state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
+                var state = JsonSerializer.Deserialize<JobState>(ReadSharedText(statePath), JsonOptions);
                 if (state?.Status is not ("completed" or "failed" or "timedOut" or "stopped") ||
                     state.FinishedUtc is not DateTimeOffset finished ||
                     finished >= cutoff)
@@ -2890,7 +2931,7 @@ internal static class ProcessSupervisor
             JobState? state = null;
             if (File.Exists(statePath))
             {
-                state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
+                state = JsonSerializer.Deserialize<JobState>(ReadSharedText(statePath), JsonOptions);
                 if (state?.TaskCleanupAttemptedUtc is DateTimeOffset previousAttempt &&
                     DateTimeOffset.UtcNow - previousAttempt < TimeSpan.FromSeconds(3))
                     return false;
@@ -2990,7 +3031,7 @@ internal static class ProcessSupervisor
             {
                 CleanupScheduledTaskIfTerminal(
                     directory,
-                    JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions));
+                    JsonSerializer.Deserialize<JobState>(ReadSharedText(statePath), JsonOptions));
             }
             catch { }
         }
@@ -3008,7 +3049,7 @@ internal static class ProcessSupervisor
         string statePath = Path.Combine(directory, "state.json");
         if (File.Exists(statePath))
         {
-            var current = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
+            var current = JsonSerializer.Deserialize<JobState>(ReadSharedText(statePath), JsonOptions);
             if (current?.Status is "completed" or "failed" or "timedOut" or "stopped")
             {
                 CleanupScheduledTaskIfTerminal(directory, current);
@@ -3026,7 +3067,7 @@ internal static class ProcessSupervisor
         File.WriteAllText(Path.Combine(directory, "stop.requested"), DateTimeOffset.UtcNow.ToString("O"));
         if (File.Exists(statePath))
         {
-            var state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
+            var state = JsonSerializer.Deserialize<JobState>(ReadSharedText(statePath), JsonOptions);
             if (state?.ProcessId is int pid && state.StartedUtc is DateTimeOffset expectedStart)
             {
                 try
@@ -3068,6 +3109,16 @@ internal static class ProcessSupervisor
         return truncated;
     }
 
+    internal static FileStream OpenSharedRead(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+    internal static string ReadSharedText(string path)
+    {
+        using var stream = OpenSharedRead(path);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
     private static string ReadLog(string path)
     {
         if (!File.Exists(path)) return "";
@@ -3088,9 +3139,16 @@ internal static class ProcessSupervisor
 
     private static void WriteState(string path, JobState state)
     {
-        string temp = path + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(state), new UTF8Encoding(false));
-        File.Move(temp, path, true);
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(state), new UTF8Encoding(false));
+            File.Move(temp, path, true);
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+        }
     }
 
     private sealed class JobState
@@ -3142,6 +3200,16 @@ internal static class DevelopmentToolsSelfTest
             if (DevelopmentTools.WaitForOutputDrain(
                     Task.CompletedTask, Task.CompletedTask, () => { }, () => { }, 30))
                 return 107;
+
+            string sharedStatePath = Path.Combine(root, "shared-state-read-test.json");
+            File.WriteAllText(sharedStatePath, "old-state");
+            using (ProcessSupervisor.OpenSharedRead(sharedStatePath))
+            {
+                string replacementPath = sharedStatePath + ".replacement";
+                File.WriteAllText(replacementPath, "new-state");
+                File.Move(replacementPath, sharedStatePath, true);
+            }
+            if (ProcessSupervisor.ReadSharedText(sharedStatePath) != "new-state") return 111;
 
             string source = Path.Combine(root, "sample.txt");
             var write = DevelopmentTools.Execute(new Request { Action = "write", Path = source, Content = "alpha\nbeta\nalpha" });

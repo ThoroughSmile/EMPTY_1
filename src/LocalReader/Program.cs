@@ -413,8 +413,9 @@ internal sealed class SetupForm : Form
         {
             using var key = Registry.CurrentUser.OpenSubKey(keyPath, false);
             if (key is null) return true;
-            string? registeredManifest = key.GetValue("") as string;
-            if (!IsOwnedRegistrationPath(registeredManifest, expectedManifest))
+            string? registeredManifest = key.GetValue("");
+            if (registeredManifest is not string manifest ||
+                !IsOwnedRegistrationPath(manifest, expectedManifest))
                 return false;
 
             Registry.CurrentUser.DeleteSubKeyTree(keyPath, false);
@@ -424,6 +425,22 @@ internal sealed class SetupForm : Form
         catch (UnauthorizedAccessException) { return false; }
         catch (SecurityException) { return false; }
         catch (IOException) { return false; }
+    }
+
+    private static bool RegistrationStillReferencesFiles(string keyPath, string expectedManifest)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(keyPath, false);
+            if (key is null) return false;
+            return IsOwnedRegistrationPath(key.GetValue("") as string, expectedManifest);
+        }
+        catch
+        {
+            // When the registry cannot be inspected, preserve the host files
+            // rather than risk leaving a registered executable path dangling.
+            return true;
+        }
     }
 
     internal static void PrepareInstallFiles(
@@ -672,12 +689,26 @@ internal sealed class SetupForm : Form
                 Path.Combine(Home, "native-host-chromium.json")))
                 preservedRegistrations.Add("Edge");
 
+            if (RegistrationStillReferencesFiles(
+                    @"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader",
+                    Path.Combine(Home, "native-host-firefox.json")) ||
+                RegistrationStillReferencesFiles(
+                    @"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader",
+                    Path.Combine(Home, "native-host-chromium.json")) ||
+                RegistrationStillReferencesFiles(
+                    @"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader",
+                    Path.Combine(Home, "native-host-chromium.json")))
+            {
+                throw new InvalidOperationException(
+                    "Uninstall stopped because Windows would not remove an EMPTY1-owned browser registration. The installation files were kept so the registered native host remains usable. Check registry permissions and retry.");
+            }
+
             Registry.CurrentUser.DeleteSubKeyTree(SettingsKey, false);
             RemoveOwnedFiles(Home);
             Home = "";
             status.Text = preservedRegistrations.Count == 0
                 ? "Removed EMPTY1. Other files in the selected folder were left untouched."
-                : "Removed EMPTY1. Preserved browser native-host registrations that point to a different host: " +
+                : "Removed EMPTY1. Preserved browser native-host registrations that were not owned by this installation: " +
                   string.Join(", ", preservedRegistrations) + ". Other files in the selected folder were left untouched.";
         }
         catch (Exception ex)

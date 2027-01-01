@@ -1658,6 +1658,9 @@ internal static class DevelopmentTools
             if (Directory.Exists(destination))
                 return Response.Fail("Destination is a directory.");
 
+            if (move && !SameVolume(source, destination))
+                return MoveFileAcrossVolumes(source, destination);
+
             string stagedFile = CreateSiblingPath(destination, "stage");
             try
             {
@@ -1689,6 +1692,9 @@ internal static class DevelopmentTools
 
         if (WorkspacePolicy.IsWithin(destination, source) || WorkspacePolicy.IsWithin(source, destination))
             return Response.Fail("A directory cannot be copied or moved into itself, one of its subdirectories, or an ancestor directory.");
+
+        if (move && !SameVolume(source, destination))
+            return MoveDirectoryAcrossVolumes(source, destination);
 
         string? stagedDirectory = null;
         string? backupDirectory = null;
@@ -1748,6 +1754,204 @@ internal static class DevelopmentTools
             }
 
             throw;
+        }
+    }
+
+    private static bool SameVolume(string source, string destination)
+    {
+        string? sourceRoot = Path.GetPathRoot(source);
+        string? destinationRoot = Path.GetPathRoot(destination);
+        return !string.IsNullOrWhiteSpace(sourceRoot) &&
+            !string.IsNullOrWhiteSpace(destinationRoot) &&
+            string.Equals(sourceRoot, destinationRoot, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ContainsReparsePoint(string root)
+    {
+        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            return true;
+
+        if ((File.GetAttributes(root) & FileAttributes.Directory) == 0)
+            return false;
+
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            string directory = pending.Pop();
+            foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                FileAttributes attributes = File.GetAttributes(entry);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    return true;
+                if ((attributes & FileAttributes.Directory) != 0)
+                    pending.Push(entry);
+            }
+        }
+        return false;
+    }
+
+    internal static Response MoveFileAcrossVolumes(string source, string destination)
+    {
+        if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+            return Response.Fail("Cross-volume moves of file links are not supported. The source link was left untouched.");
+
+        string stagedFile = CreateSiblingPath(destination, "move-stage");
+        string? backupFile = null;
+        bool backupCreated = false;
+
+        try
+        {
+            File.Copy(source, stagedFile, false);
+            if (File.Exists(destination))
+            {
+                backupFile = CreateSiblingPath(destination, "move-backup");
+                File.Move(destination, backupFile, false);
+                backupCreated = true;
+            }
+
+            File.Move(stagedFile, destination, false);
+
+            try
+            {
+                File.Delete(source);
+            }
+            catch (Exception sourceDeleteError)
+            {
+                try
+                {
+                    File.Delete(destination);
+                    if (backupCreated && backupFile is not null && File.Exists(backupFile))
+                    {
+                        File.Move(backupFile, destination, false);
+                        backupCreated = false;
+                    }
+                    return Response.Fail(
+                        "The file was copied to the destination, but Windows would not remove the source. " +
+                        "The destination was rolled back; the source remains. " + sourceDeleteError.Message);
+                }
+                catch (Exception rollbackError)
+                {
+                    return Response.Fail(
+                        "The destination copy exists, but source removal and rollback were incomplete. " +
+                        "The source and destination were preserved; prior destination backup: " +
+                        (backupFile ?? "(none)") + ". Source-removal error: " +
+                        sourceDeleteError.Message + ". Rollback error: " + rollbackError.Message);
+                }
+            }
+
+            string warning = "";
+            if (backupCreated && backupFile is not null && File.Exists(backupFile))
+            {
+                try { File.Delete(backupFile); }
+                catch (Exception ex)
+                {
+                    warning = " Previous destination backup remains at " + backupFile + ": " + ex.Message;
+                }
+            }
+
+            return new Response
+            {
+                Ok = true,
+                Path = destination,
+                SizeBytes = new FileInfo(destination).Length,
+                Content = "Moved successfully using a cross-volume copy." + warning
+            };
+        }
+        catch (Exception ex)
+        {
+            if (backupCreated && backupFile is not null &&
+                File.Exists(backupFile) && !File.Exists(destination))
+            {
+                try { File.Move(backupFile, destination, false); }
+                catch (Exception restoreError)
+                {
+                    return Response.Fail("Cross-volume move failed and the previous destination could not be restored. " +
+                        "Its backup remains at " + backupFile + ". Move error: " + ex.Message +
+                        ". Restore error: " + restoreError.Message);
+                }
+            }
+            return Response.Fail("Cross-volume file move failed: " + ex.Message);
+        }
+        finally
+        {
+            try { if (File.Exists(stagedFile)) File.Delete(stagedFile); } catch { }
+        }
+    }
+
+    internal static Response MoveDirectoryAcrossVolumes(string source, string destination)
+    {
+        if (ContainsReparsePoint(source))
+            return Response.Fail(
+                "Cross-volume directory moves are refused when the source contains symbolic links or junctions. " +
+                "The source was left untouched.");
+
+        string stagedDirectory = CreateSiblingPath(destination, "move-stage");
+        string? backupDirectory = null;
+        bool backupCreated = false;
+
+        try
+        {
+            CopyDirectory(source, stagedDirectory);
+            if (Directory.Exists(destination))
+            {
+                backupDirectory = CreateSiblingPath(destination, "move-backup");
+                Directory.Move(destination, backupDirectory);
+                backupCreated = true;
+            }
+
+            Directory.Move(stagedDirectory, destination);
+
+            try
+            {
+                Directory.Delete(source, true);
+            }
+            catch (Exception sourceDeleteError)
+            {
+                return Response.Fail(
+                    "The directory was copied completely to the destination, but Windows could not remove the source. " +
+                    "Both locations were preserved; the previous destination backup remains at " +
+                    (backupDirectory ?? "(none)") + ". Source-removal error: " + sourceDeleteError.Message);
+            }
+
+            string warning = "";
+            if (backupCreated && backupDirectory is not null && Directory.Exists(backupDirectory))
+            {
+                try { Directory.Delete(backupDirectory, true); }
+                catch (Exception ex)
+                {
+                    warning = " Previous destination backup remains at " + backupDirectory + ": " + ex.Message;
+                }
+            }
+
+            return new Response
+            {
+                Ok = true,
+                Path = destination,
+                Content = "Moved successfully using a cross-volume staged copy." + warning
+            };
+        }
+        catch (Exception ex)
+        {
+            if (stagedDirectory.Length > 0 && Directory.Exists(stagedDirectory))
+            {
+                try { Directory.Delete(stagedDirectory, true); } catch { }
+            }
+
+            if (backupCreated && backupDirectory is not null &&
+                Directory.Exists(backupDirectory) && !Directory.Exists(destination) && !File.Exists(destination))
+            {
+                try { Directory.Move(backupDirectory, destination); }
+                catch (Exception restoreError)
+                {
+                    return Response.Fail(
+                        "Cross-volume directory move failed and the previous destination could not be restored. " +
+                        "Its backup remains at " + backupDirectory + ". Move error: " + ex.Message +
+                        ". Restore error: " + restoreError.Message);
+                }
+            }
+
+            return Response.Fail("Cross-volume directory move failed: " + ex.Message);
         }
     }
 
@@ -2709,6 +2913,25 @@ internal static class DevelopmentToolsSelfTest
             if (!DevelopmentTools.Execute(new Request { Action = "move", Path = copy, DestinationPath = moved }).Ok || File.Exists(copy) || !File.Exists(moved)) return 27;
             string directory = Path.Combine(root, "created");
             if (!DevelopmentTools.Execute(new Request { Action = "mkdir", Path = directory }).Ok || !Directory.Exists(directory)) return 28;
+
+            string moveFileSource = Path.Combine(root, "cross-volume-file-source.txt");
+            string moveFileDestination = Path.Combine(root, "cross-volume-file-destination.txt");
+            File.WriteAllText(moveFileSource, "new file content");
+            File.WriteAllText(moveFileDestination, "old destination content");
+            var movedFile = DevelopmentTools.MoveFileAcrossVolumes(moveFileSource, moveFileDestination);
+            if (!movedFile.Ok || File.Exists(moveFileSource) ||
+                File.ReadAllText(moveFileDestination) != "new file content") return 41;
+
+            string moveDirectorySource = Path.Combine(root, "cross-volume-directory-source");
+            string moveDirectoryDestination = Path.Combine(root, "cross-volume-directory-destination");
+            Directory.CreateDirectory(Path.Combine(moveDirectorySource, "nested"));
+            Directory.CreateDirectory(moveDirectoryDestination);
+            File.WriteAllText(Path.Combine(moveDirectorySource, "nested", "item.txt"), "directory content");
+            File.WriteAllText(Path.Combine(moveDirectoryDestination, "old.txt"), "old directory content");
+            var movedDirectory = DevelopmentTools.MoveDirectoryAcrossVolumes(moveDirectorySource, moveDirectoryDestination);
+            if (!movedDirectory.Ok || Directory.Exists(moveDirectorySource) ||
+                !File.Exists(Path.Combine(moveDirectoryDestination, "nested", "item.txt")) ||
+                File.Exists(Path.Combine(moveDirectoryDestination, "old.txt"))) return 42;
 
             string shell = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
             var run = DevelopmentTools.Execute(new Request

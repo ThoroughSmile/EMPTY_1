@@ -168,6 +168,21 @@ intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4,
   "A pending first prompt and its assistant placeholder must be recognized in the same route-change batch");
 
+// When ChatGPT's rendered user bubble differs from the editor text, a real
+// recent non-empty Send event may match only the newest previously unseen user node.
+messages.length=0;
+context.location.href="https://chatgpt.com/c/rendered-message-fallback";
+intervals[0]();
+composer.innerText="Read this local file";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+messages.push(message("user","Read this local file (attachment: notes.txt)"));
+const fallbackAssistant = message("assistant",'[[EMPTY1_READ D:\\\\AI\\\\fallback-match.txt]]');
+messages.push(fallbackAssistant);
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,7,
+  "A recent real Send event must match the newest user bubble when ChatGPT decorates its rendered text.");
+
 // Assistant content without a newly submitted user message is ignored.
 messages.length=0;
 context.location.href="https://chatgpt.com/c/another-conversation";

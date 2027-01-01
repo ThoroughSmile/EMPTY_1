@@ -923,9 +923,16 @@ internal static class DevelopmentTools
         try
         {
             string action = (request.Action ?? "").Trim().ToLowerInvariant();
-            if (action is "run" or "build" or "test" or "debug" or "start" &&
-                string.IsNullOrWhiteSpace(request.WorkingDirectory))
-                request.WorkingDirectory = Environment.CurrentDirectory;
+            if (action is "run" or "build" or "test" or "debug" or "start")
+            {
+                if (string.IsNullOrWhiteSpace(request.WorkingDirectory))
+                    request.WorkingDirectory = Environment.CurrentDirectory;
+                else if (!Path.IsPathFullyQualified(request.WorkingDirectory))
+                    return Response.Fail("Use an absolute workingDirectory path for program execution.");
+                request.WorkingDirectory = Path.GetFullPath(request.WorkingDirectory);
+                if (!Directory.Exists(request.WorkingDirectory))
+                    return Response.Fail("Working directory does not exist: " + request.WorkingDirectory);
+            }
 
             if (!WorkspacePolicy.Authorize(request, out var reason))
                 return Response.Fail(reason);
@@ -974,15 +981,21 @@ internal static class DevelopmentTools
         if (!Directory.Exists(path)) return Response.Fail("Directory not found: " + path);
 
         var entries = new List<string>();
-        var option = request.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
-        foreach (string directory in Directory.EnumerateDirectories(path, "*", option))
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = request.Recursive,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = true,
+            ReturnSpecialDirectories = false
+        };
+        foreach (string directory in Directory.EnumerateDirectories(path, "*", options))
         {
             entries.Add("[DIR] " + Path.GetRelativePath(path, directory));
             if (entries.Count >= 1000) break;
         }
         if (entries.Count < 1000)
         {
-            foreach (string file in Directory.EnumerateFiles(path, "*", option))
+            foreach (string file in Directory.EnumerateFiles(path, "*", options))
             {
                 var info = new FileInfo(file);
                 entries.Add("[FILE] " + Path.GetRelativePath(path, file) + " (" + info.Length.ToString("N0") + " bytes)");
@@ -1002,7 +1015,13 @@ internal static class DevelopmentTools
         var matches = new List<string>();
         int filesScanned = 0;
         bool truncated = false;
-        var options = request.Recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = request.Recursive,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = true,
+            ReturnSpecialDirectories = false
+        };
         foreach (string file in Directory.EnumerateFiles(root, request.Pattern ?? "*", options))
         {
             if (++filesScanned > MaxSearchFiles) { truncated = true; break; }
@@ -1231,9 +1250,15 @@ internal static class DevelopmentTools
     private static void CopyDirectory(string source, string destination)
     {
         Directory.CreateDirectory(destination);
-        foreach (string file in Directory.GetFiles(source))
+        var options = new EnumerationOptions
+        {
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+            ReturnSpecialDirectories = false
+        };
+        foreach (string file in Directory.EnumerateFiles(source, "*", options))
             File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
-        foreach (string directory in Directory.GetDirectories(source))
+        foreach (string directory in Directory.EnumerateDirectories(source, "*", options))
             CopyDirectory(directory, Path.Combine(destination, Path.GetFileName(directory)));
     }
 
@@ -1292,12 +1317,34 @@ internal static class WorkspacePolicy
         key.SetValue("WorkspacePath", folder ?? "", Microsoft.Win32.RegistryValueKind.String);
     }
 
+    private static string ResolveLinks(string path)
+    {
+        string fullPath = Path.GetFullPath(path);
+        string volumeRoot = Path.GetPathRoot(fullPath)
+            ?? throw new ArgumentException("Path has no filesystem root.", nameof(path));
+        string current = volumeRoot;
+        string remainder = fullPath[volumeRoot.Length..];
+        foreach (string segment in remainder.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            FileSystemInfo? info = Directory.Exists(current)
+                ? new DirectoryInfo(current)
+                : File.Exists(current) ? new FileInfo(current) : null;
+            if (info is null) continue;
+            FileSystemInfo? target = info.ResolveLinkTarget(returnFinalTarget: true);
+            if (target is not null)
+                current = Path.GetFullPath(target.FullName);
+        }
+        return Path.GetFullPath(current);
+    }
+
     public static bool IsWithin(string candidate, string root)
     {
         try
         {
-            string fullCandidate = Path.GetFullPath(candidate);
-            string fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+            string fullCandidate = ResolveLinks(candidate);
+            string fullRoot = Path.TrimEndingDirectorySeparator(ResolveLinks(root));
             string relative = Path.GetRelativePath(fullRoot, fullCandidate);
             return relative == "." ||
                 (!Path.IsPathRooted(relative) &&
@@ -1782,6 +1829,18 @@ internal static class DevelopmentToolsSelfTest
             if (!DevelopmentTools.Execute(new Request { Action = "delete", Path = source }).Ok || File.Exists(source)) return 30;
             if (!WorkspacePolicy.IsWithin(Path.Combine(root, "child", "file.txt"), root)) return 31;
             if (WorkspacePolicy.IsWithin(root + "-outside", root)) return 32;
+
+            string outsideRoot = root + "-outside-link-target";
+            string linkPath = Path.Combine(root, "outside-link");
+            Directory.CreateDirectory(outsideRoot);
+            try
+            {
+                Directory.CreateSymbolicLink(linkPath, outsideRoot);
+                if (WorkspacePolicy.IsWithin(Path.Combine(linkPath, "escaped.txt"), root)) return 41;
+            }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+            finally { try { Directory.Delete(outsideRoot, true); } catch { } }
             return 0;
         }
         catch { return 33; }

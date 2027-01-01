@@ -296,8 +296,8 @@ messages.push(queuedAssistant);
 intervals[0]();
 const forwarded = sent.filter(x=>x.type==="EMPTY1_TOOL");
 assert.equal(forwarded.length,12);
-assert.equal(forwarded[11].command.path,"D:\\first.txt");
-assert.equal(forwarded[10].command.path,"D:\\second.txt");
+assert.equal(forwarded[10].command.path,"D:\\first.txt");
+assert.equal(forwarded[11].command.path,"D:\\second.txt");
 
 // React may replace the assistant message node while retaining the same marker.
 // The same operation must not execute twice during one submitted user turn.

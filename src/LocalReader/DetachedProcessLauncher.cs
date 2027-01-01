@@ -357,14 +357,15 @@ internal static class DetachedProcessLauncher
                 try
                 {
                     using var state = JsonDocument.Parse(File.ReadAllText(statePath));
-                    string? status = state.RootElement.TryGetProperty("Status", out var statusValue)
+                    string? status = state.RootElement.TryGetProperty("Status", out var statusValue) &&
+                        statusValue.ValueKind == JsonValueKind.String
                         ? statusValue.GetString()
                         : null;
-                    string? error = state.RootElement.TryGetProperty("Error", out var errorValue)
+                    string? error = state.RootElement.TryGetProperty("Error", out var errorValue) &&
+                        errorValue.ValueKind == JsonValueKind.String
                         ? errorValue.GetString()
                         : null;
-                    int processId = state.RootElement.TryGetProperty("ProcessId", out var pidValue) &&
-                        pidValue.TryGetInt32(out int pid) ? pid : 0;
+                    int processId = GetProcessId(state.RootElement);
 
                     if (string.Equals(status, "running", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase))
@@ -378,6 +379,15 @@ internal static class DetachedProcessLauncher
         }
 
         return (null, null, 0);
+    }
+
+    internal static int GetProcessId(JsonElement state)
+    {
+        return state.TryGetProperty("ProcessId", out var value) &&
+            value.ValueKind == JsonValueKind.Number &&
+            value.TryGetInt32(out int processId)
+            ? processId
+            : 0;
     }
 
     public static bool IsScheduledTaskRegistered(string? taskName)

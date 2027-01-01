@@ -1739,14 +1739,17 @@ internal static class ProcessSupervisor
         if (string.IsNullOrWhiteSpace(request.WorkingDirectory))
             request.WorkingDirectory = Environment.CurrentDirectory;
 
+        Directory.CreateDirectory(JobsRoot);
+        PruneOldJobs(JobsRoot, DateTimeOffset.UtcNow);
+
         string id = Guid.NewGuid().ToString("N");
         string directory = Path.Combine(JobsRoot, id);
         Directory.CreateDirectory(directory);
         string requestPath = Path.Combine(directory, "request.json");
-        File.WriteAllText(requestPath, JsonSerializer.Serialize(request), new UTF8Encoding(false));
 
         try
         {
+            File.WriteAllText(requestPath, JsonSerializer.Serialize(request), new UTF8Encoding(false));
             string executable = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate EMPTY1.Reader.exe.");
             int processId = DetachedProcessLauncher.Start(executable, new[] { "--process-supervisor", requestPath }, request, requestPath);
             return new Response
@@ -1763,6 +1766,43 @@ internal static class ProcessSupervisor
         catch (Exception ex)
         {
             return Response.Fail("Could not start the background process: " + ex.Message);
+        }
+    }
+
+    internal static void PruneOldJobs(string jobsRoot, DateTimeOffset now)
+    {
+        if (!Directory.Exists(jobsRoot)) return;
+        DateTimeOffset cutoff = now.AddDays(-14);
+
+        foreach (string directory in Directory.EnumerateDirectories(jobsRoot))
+        {
+            try
+            {
+                string id = Path.GetFileName(directory);
+                if (!Guid.TryParseExact(id, "N", out _)) continue;
+
+                string statePath = Path.Combine(directory, "state.json");
+                if (!File.Exists(statePath))
+                {
+                    // A failed start can leave only its request file. No worker
+                    // publishes "running" without a state file, so this is stale.
+                    if (Directory.GetLastWriteTimeUtc(directory) < cutoff.UtcDateTime)
+                        Directory.Delete(directory, true);
+                    continue;
+                }
+
+                var state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
+                if (state?.Status is not ("completed" or "failed" or "timedOut" or "stopped") ||
+                    state.FinishedUtc is not DateTimeOffset finished ||
+                    finished >= cutoff)
+                    continue;
+
+                Directory.Delete(directory, true);
+            }
+            catch
+            {
+                // Cleanup is best-effort and must never prevent a new job from starting.
+            }
         }
     }
 
@@ -2061,6 +2101,29 @@ internal static class DevelopmentToolsSelfTest
             if (!DevelopmentTools.Execute(new Request { Action = "delete", Path = source }).Ok || File.Exists(source)) return 30;
             if (!WorkspacePolicy.IsWithin(Path.Combine(root, "child", "file.txt"), root)) return 31;
             if (WorkspacePolicy.IsWithin(root + "-outside", root)) return 32;
+
+            string pruneRoot = Path.Combine(root, "job-prune-test");
+            string oldCompletedId = Guid.NewGuid().ToString("N");
+            string liveId = Guid.NewGuid().ToString("N");
+            string orphanId = Guid.NewGuid().ToString("N");
+            string oldCompletedDir = Path.Combine(pruneRoot, oldCompletedId);
+            string liveDir = Path.Combine(pruneRoot, liveId);
+            string orphanDir = Path.Combine(pruneRoot, orphanId);
+            Directory.CreateDirectory(oldCompletedDir);
+            Directory.CreateDirectory(liveDir);
+            Directory.CreateDirectory(orphanDir);
+            DateTimeOffset pruneNow = DateTimeOffset.UtcNow;
+            File.WriteAllText(Path.Combine(oldCompletedDir, "state.json"),
+                JsonSerializer.Serialize(new { JobId = oldCompletedId, Status = "completed", FinishedUtc = pruneNow.AddDays(-15) }));
+            File.WriteAllText(Path.Combine(liveDir, "state.json"),
+                JsonSerializer.Serialize(new { JobId = liveId, Status = "running", StartedUtc = pruneNow.AddDays(-30) }));
+            File.WriteAllText(Path.Combine(orphanDir, "request.json"), "{}");
+            Directory.SetLastWriteTimeUtc(orphanDir, pruneNow.AddDays(-15).UtcDateTime);
+            ProcessSupervisor.PruneOldJobs(pruneRoot, pruneNow);
+            if (Directory.Exists(oldCompletedDir)) return 68;
+            if (!Directory.Exists(liveDir)) return 69;
+            if (Directory.Exists(orphanDir)) return 70;
+            Directory.Delete(pruneRoot, true);
 
             string outsideRoot = root + "-outside-link-target";
             string linkPath = Path.Combine(root, "outside-link");

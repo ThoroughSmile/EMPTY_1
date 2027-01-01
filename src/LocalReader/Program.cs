@@ -1342,6 +1342,17 @@ internal static class SelfTest
             }
             if (string.IsNullOrWhiteSpace(started.JobId)) return 147;
 
+            string scheduledJobsRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EMPTY1", "Jobs");
+            string scheduledRequestPath = Path.Combine(scheduledJobsRoot, started.JobId, "request.json");
+            var scheduledRequest = JsonSerializer.Deserialize<Request>(File.ReadAllText(scheduledRequestPath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (!string.IsNullOrWhiteSpace(scheduledRequest?.ScheduledTaskName) &&
+                !DetachedProcessLauncher.IsScheduledTaskRegistered(scheduledRequest.ScheduledTaskName))
+            {
+                WriteDiagnostic("The Task Scheduler task disappeared before the background process reached terminal status.");
+                return 155;
+            }
+
             for (int attempt = 0; attempt < 100; attempt++)
             {
                 var state = ProcessSupervisor.Status(new Request { Action = "status", JobId = started.JobId });
@@ -2230,6 +2241,7 @@ internal static class ProcessSupervisor
                     finished >= cutoff)
                     continue;
 
+                CleanupScheduledTaskIfTerminal(directory, state);
                 Directory.Delete(directory, true);
             }
             catch
@@ -2244,25 +2256,20 @@ internal static class ProcessSupervisor
         string directory = Path.GetDirectoryName(requestPath) ?? "";
         string statePath = Path.Combine(directory, "state.json");
         DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
-        Request? request = null;
-        string? scheduledTaskName = null;
         try
         {
-            request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions)
+            var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions)
                 ?? throw new InvalidDataException("Invalid background process request.");
             WriteState(statePath, new JobState
             {
                 JobId = Path.GetFileName(directory),
                 Status = "starting",
+                SupervisorProcessId = Environment.ProcessId,
                 StartedUtc = startedUtc
             });
 
-            // Disarm the one-time scheduled trigger immediately after its
-            // manually requested launch begins, then retry cleanup on exit.
-            scheduledTaskName = request.ScheduledTaskName;
-            if (!string.IsNullOrWhiteSpace(scheduledTaskName))
-                DetachedProcessLauncher.DeleteScheduledTask(scheduledTaskName);
-
+            // The scheduled worker never deletes its own task registration.
+            // The native host cleans it after observing a terminal state.
             string executable = request.FileName ?? request.Path ?? throw new InvalidDataException("Missing executable.");
             string workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
                 ? Environment.CurrentDirectory
@@ -2336,14 +2343,36 @@ internal static class ProcessSupervisor
         }
         catch (Exception ex)
         {
-            WriteState(statePath, new JobState { JobId = Path.GetFileName(directory), Status = "failed", Error = ex.Message, FinishedUtc = DateTimeOffset.UtcNow });
+            try
+            {
+                WriteState(statePath, new JobState
+                {
+                    JobId = Path.GetFileName(directory),
+                    Status = "failed",
+                    Error = ex.Message,
+                    SupervisorProcessId = Environment.ProcessId,
+                    FinishedUtc = DateTimeOffset.UtcNow
+                });
+            }
+            catch { }
             return 1;
         }
-        finally
+    }
+
+    private static void CleanupScheduledTaskIfTerminal(string directory, JobState? state)
+    {
+        if (state?.Status is not ("completed" or "failed" or "timedOut" or "stopped"))
+            return;
+
+        try
         {
-            if (!string.IsNullOrWhiteSpace(scheduledTaskName))
-                DetachedProcessLauncher.DeleteScheduledTask(scheduledTaskName);
+            string requestPath = Path.Combine(directory, "request.json");
+            if (!File.Exists(requestPath)) return;
+            var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions);
+            if (!string.IsNullOrWhiteSpace(request?.ScheduledTaskName))
+                DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName);
         }
+        catch { }
     }
 
     internal static string? GetWorkingDirectory(string? jobId)
@@ -2368,6 +2397,7 @@ internal static class ProcessSupervisor
             return new Response { Ok = true, JobId = request.JobId, ProcessState = "starting", Content = "The background process has not published its first status yet." };
         var state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(path), JsonOptions);
         if (state is null) return Response.Fail("The process status file is invalid.");
+        CleanupScheduledTaskIfTerminal(directory, state);
         return new Response
         {
             Ok = true, JobId = state.JobId, ProcessId = state.ProcessId, ProcessState = state.Status,
@@ -2379,6 +2409,17 @@ internal static class ProcessSupervisor
     public static Response Output(Request request)
     {
         string directory = GetJobDirectory(request.JobId);
+        string statePath = Path.Combine(directory, "state.json");
+        if (File.Exists(statePath))
+        {
+            try
+            {
+                CleanupScheduledTaskIfTerminal(
+                    directory,
+                    JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions));
+            }
+            catch { }
+        }
         string stdout = ReadLog(Path.Combine(directory, "stdout.log"));
         string stderr = ReadLog(Path.Combine(directory, "stderr.log"));
         bool truncated = stdout.Length >= MaxLogChars || stderr.Length >= MaxLogChars ||
@@ -2390,8 +2431,25 @@ internal static class ProcessSupervisor
     public static Response Stop(Request request)
     {
         string directory = GetJobDirectory(request.JobId);
-        File.WriteAllText(Path.Combine(directory, "stop.requested"), DateTimeOffset.UtcNow.ToString("O"));
         string statePath = Path.Combine(directory, "state.json");
+        if (File.Exists(statePath))
+        {
+            var current = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
+            if (current?.Status is "completed" or "failed" or "timedOut" or "stopped")
+            {
+                CleanupScheduledTaskIfTerminal(directory, current);
+                return new Response
+                {
+                    Ok = true,
+                    JobId = request.JobId,
+                    ProcessState = current.Status,
+                    ExitCode = current.ExitCode,
+                    Content = "The background process is already finished."
+                };
+            }
+        }
+
+        File.WriteAllText(Path.Combine(directory, "stop.requested"), DateTimeOffset.UtcNow.ToString("O"));
         if (File.Exists(statePath))
         {
             var state = JsonSerializer.Deserialize<JobState>(File.ReadAllText(statePath), JsonOptions);
@@ -2466,6 +2524,7 @@ internal static class ProcessSupervisor
         public string? JobId { get; set; }
         public string? Status { get; set; }
         public int? ProcessId { get; set; }
+        public int? SupervisorProcessId { get; set; }
         public int? ExitCode { get; set; }
         public string? Error { get; set; }
         public DateTimeOffset? StartedUtc { get; set; }

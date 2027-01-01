@@ -152,13 +152,15 @@ composer.innerText="Another first prompt";
 composer.textContent=composer.innerText;
 listeners.click[0]({target:sendButton});
 context.location.href="https://chatgpt.com/c/another-new-conversation";
-intervals[0]();
-messages.push(message("user","Another first prompt"));
-intervals[0]();
-messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\another-thread.txt]]'));
+const batchedUser = message("user","Another first prompt");
+const batchedAssistant = message("assistant","");
+messages.push(batchedUser,batchedAssistant);
+intervals[0](); // Both new message nodes arrive with the route transition.
+batchedAssistant.innerText='[[EMPTY1_READ D:\\AI\\another-thread.txt]]';
+batchedAssistant.textContent=batchedAssistant.innerText;
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4,
-  "A pending first prompt must survive routing when its DOM node is inserted later");
+  "A pending first prompt and its assistant placeholder must be recognized in the same route-change batch");
 
 // Assistant content without a newly submitted user message is ignored.
 messages.length=0;

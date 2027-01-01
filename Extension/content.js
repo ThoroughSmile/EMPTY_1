@@ -208,6 +208,18 @@
         // ChatGPT changes "/" to "/c/<id>" after accepting the first submitted message.
         for (const submission of pendingSubmissions) submission.href = currentPath;
 
+        // If the user node and assistant placeholder arrive in one DOM update,
+        // identify the pending user node before classifying assistant history.
+        if (!activeUser) {
+          const submittedUser = routeMessages.find(node =>
+            roleOf(node) === "user" &&
+            pendingSubmissions.some(submission => submissionMatches(submission, node)));
+          if (submittedUser) {
+            activeUser = submittedUser;
+            activeUserText = normalizeText(submittedUser.innerText || submittedUser.textContent || "");
+          }
+        }
+
         // Preserve a matched first user turn if the URL changes after its DOM node
         // was inserted. If React replaced the node during routing, remap by prompt.
         if (activeUser && !routeMessages.includes(activeUser) && activeUserText) {

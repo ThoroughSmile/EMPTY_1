@@ -80,8 +80,9 @@
     if (!text && !allowEmpty) return;
 
     const now = Date.now();
-    const previous = pendingSubmissions[pendingSubmissions.length - 1];
-    if (previous && previous.text === text && previous.href === new URL(location.href).pathname && now - previous.time < 1500)
+    const conversation = new URL(location.href).pathname;
+    if (pendingSubmissions.some(submission =>
+      submission.text === text && submission.href === conversation && now - submission.time < 1500))
       return;
 
     pendingSubmissions.push({ text, href: new URL(location.href).pathname, time: now, source });

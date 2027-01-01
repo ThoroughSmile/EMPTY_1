@@ -169,4 +169,44 @@ intervals[0]();
 messages.push(message("assistant",'[[EMPTY1_TOOL {"action":"read","path":"D:\\\\fallback.txt"}]]'));
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4);
-console.log("EMPTY1 submission-matched detection and delayed-history tests passed.");
+
+// A JSON string may contain the marker terminator and nested braces.
+messages.length=0;
+context.location.href="https://chatgpt.com/c/json-boundary-test";
+intervals[0]();
+composer.innerText="Write exact marker content";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+messages.push(message("user","Write exact marker content"));
+intervals[0]();
+const writeCommand = {
+  action:"write",
+  path:"D:\\AI\\[model] output.txt",
+  content:'literal close ]] plus {nested object} and quotes: "ok"'
+};
+const writeAssistant = message("assistant","");
+messages.push(writeAssistant);
+intervals[0]();
+writeAssistant.innerText="[[EMPTY1_TOOL " + JSON.stringify(writeCommand) + "]]";
+writeAssistant.textContent=writeAssistant.innerText;
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,5);
+const extractedWrite = sent.filter(x=>x.type==="EMPTY1_TOOL")[4].command;
+assert.equal(extractedWrite.path,writeCommand.path);
+assert.equal(extractedWrite.content,writeCommand.content);
+
+// Legacy paths may contain a single closing square bracket.
+messages.length=0;
+context.location.href="https://chatgpt.com/c/legacy-path-test";
+intervals[0]();
+composer.innerText="Read bracket path";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+messages.push(message("user","Read bracket path"));
+intervals[0]();
+messages.push(message("assistant","[[EMPTY1_READ D:\\AI\\[model].txt]]"));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,6);
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL")[5].command.path,"D:\\AI\\[model].txt");
+
+console.log("EMPTY1 submission-matched detection, route, and JSON-boundary tests passed.");

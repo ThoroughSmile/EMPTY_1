@@ -3,8 +3,8 @@
   window.__empty1LocalReaderLoaded = true;
 
   const messageSelector = "[data-message-author-role]";
-  const toolPattern = /\[\[EMPTY1_TOOL\s+([\s\S]*?)\s*\]\]/g;
-  const readPattern = /\[\[EMPTY1_READ\s+([^\]\r\n]+?)\s*\]\]/g;
+  const toolMarkerPrefix = "[[EMPTY1_TOOL";
+  const readPattern = /\[\[EMPTY1_READ\s+([^\r\n]+?)\s*\]\]/g;
   const knownUsers = new WeakSet();
   const baselineAssistants = new WeakSet();
   const processedByMessage = new WeakMap();
@@ -156,19 +156,73 @@
     }
   }
 
-  function parseCommands(text) {
+  function extractToolCommands(text) {
     const commands = [];
-    for (const match of text.matchAll(new RegExp(toolPattern.source, "g"))) {
+    let cursor = 0;
+
+    while (cursor < text.length) {
+      const markerStart = text.indexOf(toolMarkerPrefix, cursor);
+      if (markerStart < 0) break;
+
+      let jsonStart = markerStart + toolMarkerPrefix.length;
+      while (jsonStart < text.length && /\s/.test(text[jsonStart])) jsonStart++;
+      if (text[jsonStart] !== "{") {
+        cursor = jsonStart + 1;
+        continue;
+      }
+
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      let jsonEnd = -1;
+
+      for (let i = jsonStart; i < text.length; i++) {
+        const character = text[i];
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (character === "\\") escaped = true;
+          else if (character === '"') inString = false;
+          continue;
+        }
+
+        if (character === '"') inString = true;
+        else if (character === "{") depth++;
+        else if (character === "}") {
+          depth--;
+          if (depth === 0) {
+            jsonEnd = i;
+            break;
+          }
+        }
+      }
+
+      if (jsonEnd < 0) break;
+      let markerEnd = jsonEnd + 1;
+      while (markerEnd < text.length && /\s/.test(text[markerEnd])) markerEnd++;
+      if (text.slice(markerEnd, markerEnd + 2) !== "]]") {
+        cursor = jsonEnd + 1;
+        continue;
+      }
+
+      const jsonText = text.slice(jsonStart, jsonEnd + 1);
       try {
-        const command = JSON.parse(match[1].trim());
+        const command = JSON.parse(jsonText);
         if (command && typeof command === "object" && !Array.isArray(command) &&
             typeof command.action === "string" && command.action.trim())
-          commands.push({ key: "tool:" + match[1].trim(), command });
+          commands.push({ key: "tool:" + jsonText, command });
       } catch (error) {
         console.error("[EMPTY1] Invalid development-tool request JSON:", error);
         setStatus("Found a malformed EMPTY1 tool request. Nothing was run.", true);
       }
+
+      cursor = markerEnd + 2;
     }
+
+    return commands;
+  }
+
+  function parseCommands(text) {
+    const commands = extractToolCommands(text);
     for (const match of text.matchAll(new RegExp(readPattern.source, "g"))) {
       let path = match[1].trim();
       let startLine = null;

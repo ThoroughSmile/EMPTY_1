@@ -420,7 +420,7 @@ internal static class DetachedProcessLauncher
                 taskObject = rootFolder.GetTask(taskName);
                 return taskObject is not null;
             }
-            catch (COMException ex) when (IsTaskNotFound(ex))
+            catch (Exception ex) when (IsTaskNotFound(ex))
             {
                 return false;
             }
@@ -606,7 +606,7 @@ internal static class DetachedProcessLauncher
             Guid.TryParseExact(taskName["EMPTY1-".Length..], "N", out _);
     }
 
-    private static bool IsTaskNotFound(COMException exception)
+    internal static bool IsTaskNotFound(Exception exception)
     {
         return unchecked((uint)exception.HResult) is 0x8004130F or 0x80070002;
     }

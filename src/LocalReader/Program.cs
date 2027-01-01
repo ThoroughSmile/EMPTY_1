@@ -1045,6 +1045,8 @@ internal static class SelfTest
                 if (DetachedProcessLauncher.GetProcessId(startingState.RootElement) != 0) return 203;
             using (var runningState = JsonDocument.Parse("{\"Status\":\"running\",\"ProcessId\":1234}"))
                 if (DetachedProcessLauncher.GetProcessId(runningState.RootElement) != 1234) return 204;
+            if (!DetachedProcessLauncher.IsTaskNotFound(new FileNotFoundException("Task not found.")) ||
+                DetachedProcessLauncher.IsTaskNotFound(new InvalidOperationException("Unrelated failure."))) return 206;
             if (!DetachedProcessLauncher.IsStartedStatus("running") ||
                 !DetachedProcessLauncher.IsStartedStatus("completed") ||
                 !DetachedProcessLauncher.IsStartedStatus("timedOut") ||

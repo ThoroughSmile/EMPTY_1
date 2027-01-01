@@ -92,7 +92,7 @@ internal static class DetachedProcessLauncher
         DateTime scheduleDate = DateTime.Now.AddDays(1);
         string date = scheduleDate.ToString(CultureInfo.CurrentCulture.DateTimeFormat.ShortDatePattern, CultureInfo.CurrentCulture);
         string time = "23:59";
-        string runLevel = request.RunAsAdmin ? "HIGHEST" : "LIMITED";
+        string runLevel = request.RunAsAdmin || ElevatedRunner.IsElevated() ? "HIGHEST" : "LIMITED";
 
         try
         {

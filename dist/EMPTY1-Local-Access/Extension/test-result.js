@@ -85,7 +85,8 @@ const document = {
       style: {},
       isConnected: true,
       setAttribute() {},
-      textContent: ""
+      textContent: "",
+      remove() { this.isConnected = false; this.removed = true; }
     };
   },
   querySelector(selector) {
@@ -215,7 +216,12 @@ assert.equal(users.length, 3, "The conversation should contain the original prom
 const returned = users[2].innerText || users[2].textContent;
 assert.ok(returned.includes("[EMPTY1 TOOL RESULT]"));
 assert.ok(returned.includes("actual local file contents"));
-assert.ok(statusNodes[0].textContent.includes("confirmed in the conversation"));
+const completedToast = statusNodes.find(node =>
+  node.textContent.includes("confirmed in the conversation"));
+assert.ok(completedToast,
+  "A successful result delivery should be reflected in the status toast.");
+assert.equal(completedToast.isConnected, false,
+  "The successful status toast must remove itself instead of covering the chat indefinitely.");
 assert.equal(composer.innerText, "", "The result should not remain stuck in the composer.");
 
 // The programmatically submitted result is a trusted continuation turn.

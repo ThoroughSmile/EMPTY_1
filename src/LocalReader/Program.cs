@@ -1773,8 +1773,10 @@ internal static class WorkspacePolicy
             else if (!string.IsNullOrWhiteSpace(executable) && !Path.IsPathRooted(executable) &&
                      (executable.Contains(Path.DirectorySeparatorChar) || executable.Contains(Path.AltDirectorySeparatorChar)))
             {
-                string workingDirectory = Path.IsPathFullyQualified(request.WorkingDirectory)
-                    ? request.WorkingDirectory
+                string? requestedWorkingDirectory = request.WorkingDirectory;
+                string workingDirectory = !string.IsNullOrWhiteSpace(requestedWorkingDirectory) &&
+                    Path.IsPathFullyQualified(requestedWorkingDirectory)
+                    ? requestedWorkingDirectory
                     : Environment.CurrentDirectory;
                 Add(Path.Combine(workingDirectory, executable));
             }
@@ -2211,6 +2213,16 @@ internal static class ProcessSupervisor
 
 internal static class DevelopmentToolsSelfTest
 {
+    private static void WriteDiagnostic(string message)
+    {
+        try
+        {
+            string path = Path.Combine(Path.GetTempPath(), "EMPTY1-selftest-" + Environment.ProcessId + ".txt");
+            File.AppendAllText(path, (File.Exists(path) ? Environment.NewLine : "") + message, new UTF8Encoding(false));
+        }
+        catch { }
+    }
+
     public static int Run()
     {
         string root = Path.Combine(Path.GetTempPath(), "EMPTY1-DevTools-" + Guid.NewGuid().ToString("N"));

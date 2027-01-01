@@ -72,7 +72,7 @@ Firefox and Chromium use separate Manifest V3 background configurations. The ins
 
 ## Verify or remove
 
-Run EMPTY1.Reader.exe from the extracted package. Verify installation checks the installed files and Firefox, Chrome, and Edge native-host registry entries. Uninstall removes EMPTY1's registered browser hosts and its dedicated installation files.
+Run EMPTY1.Reader.exe from the extracted package. Verify installation checks the installed files, browser manifests, and Firefox, Chrome, and Edge native-host registry entries, then launches the installed Windows host with a real Firefox-style native-messaging ping. This verifies the installed executable and message framing; refresh ChatGPT to verify the live browser-extension connection. Uninstall removes EMPTY1's registered browser hosts and its dedicated installation files.
 
 ## Security and diagnostics
 

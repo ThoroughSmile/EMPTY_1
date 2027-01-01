@@ -1040,7 +1040,6 @@ internal static class DevelopmentTools
                     request.WorkingDirectory = Environment.CurrentDirectory;
                 else if (!Path.IsPathFullyQualified(request.WorkingDirectory))
                     return Response.Fail("Use an absolute workingDirectory path for program execution.");
-                request.WorkingDirectory = Path.GetFullPath(request.WorkingDirectory);
                 if (!Directory.Exists(request.WorkingDirectory))
                     return Response.Fail("Working directory does not exist: " + request.WorkingDirectory);
 
@@ -1049,8 +1048,13 @@ internal static class DevelopmentTools
                     return Response.Fail("Use a fully qualified executable path, not a drive-relative path such as C:tool.exe.");
             }
 
+            // Authorize the original path before Path.GetFullPath can collapse
+            // junction\.. components that resolve outside the selected workspace.
             if (!WorkspacePolicy.Authorize(request, out var reason))
                 return Response.Fail(reason);
+
+            if (action is "run" or "build" or "test" or "debug" or "start")
+                request.WorkingDirectory = Path.GetFullPath(request.WorkingDirectory!);
 
             if (request.RunAsAdmin && !ElevatedRunner.IsElevated())
                 return ElevatedRunner.Execute(request);
@@ -1491,13 +1495,13 @@ internal static class WorkspacePolicy
         catch { return false; }
     }
 
-    private static List<string> TouchedPaths(Request request)
+    internal static List<string> TouchedPaths(Request request)
     {
         var result = new List<string>();
         void Add(string? path)
         {
             if (!string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path))
-                result.Add(Path.GetFullPath(path));
+                result.Add(path);
         }
 
         string action = (request.Action ?? "").ToLowerInvariant();
@@ -1989,6 +1993,10 @@ internal static class DevelopmentToolsSelfTest
                 Directory.CreateSymbolicLink(linkPath, outsideRoot);
                 if (WorkspacePolicy.IsWithin(Path.Combine(linkPath, "escaped.txt"), root)) return 41;
                 if (WorkspacePolicy.IsWithin(Path.Combine(linkPath, "..", "escaped.txt"), root)) return 44;
+                string traversalPath = Path.Combine(linkPath, "..", "escaped.txt");
+                var rawTouched = WorkspacePolicy.TouchedPaths(new Request { Action = "read", Path = traversalPath });
+                if (rawTouched.Count != 1 || rawTouched[0] != traversalPath) return 61;
+                if (WorkspacePolicy.IsWithin(rawTouched[0], root)) return 62;
             }
             catch (UnauthorizedAccessException) { }
             catch (IOException) { }

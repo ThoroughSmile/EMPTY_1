@@ -346,4 +346,21 @@ intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,13,
   "Replacing an assistant DOM node must not execute the same command twice.");
 
+// Custom GPT conversations use /g/<gpt-id>/c/<conversation-id>, not /c/<id>
+// directly from the homepage. The submitted first turn must survive that route.
+messages.length=0;
+context.location.href="https://chatgpt.com/g/g-custom123";
+intervals[0]();
+composer.innerText="Read a file in this custom GPT chat";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+context.location.href="https://chatgpt.com/g/g-custom123/c/custom-conversation";
+const customGptUser = message("user","Read a file in this custom GPT chat");
+const customGptAssistant = message("assistant",'[[EMPTY1_READ D:\\AI\\custom-gpt-route.txt]]');
+messages.push(customGptUser,customGptAssistant);
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,14,
+  "The first submitted turn in a custom GPT conversation must survive the /g/<id> to /g/<id>/c/<id> route transition");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL")[13].command.path,"D:\\AI\\custom-gpt-route.txt");
+
 console.log("EMPTY1 submission matching, route, JSON-boundary, queued command, and rerender deduplication tests passed.");

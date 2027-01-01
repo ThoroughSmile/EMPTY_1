@@ -2250,6 +2250,12 @@ internal static class ProcessSupervisor
         {
             request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions)
                 ?? throw new InvalidDataException("Invalid background process request.");
+            WriteState(statePath, new JobState
+            {
+                JobId = Path.GetFileName(directory),
+                Status = "starting",
+                StartedUtc = startedUtc
+            });
 
             // Disarm the one-time scheduled trigger immediately after its
             // manually requested launch begins, then retry cleanup on exit.

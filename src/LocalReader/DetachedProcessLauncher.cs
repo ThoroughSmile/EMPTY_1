@@ -212,31 +212,67 @@ internal static class DetachedProcessLauncher
                 }
             }
 
-            // Do not report success merely because Task Scheduler accepted the
-            // registration. The supervisor must start and publish its first state.
+            // Task Scheduler accepting a task is not proof that it launched.
+            // The supervisor publishes "starting" before the child and "running"
+            // only after the requested child has actually started.
             string statePath = Path.Combine(Path.GetDirectoryName(requestPath)!, "state.json");
-            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
-            while (DateTime.UtcNow < deadline && !File.Exists(statePath))
-                Thread.Sleep(100);
+            var startup = WaitForSupervisorStartup(statePath, TimeSpan.FromSeconds(10));
 
-            if (!File.Exists(statePath))
-                throw new InvalidOperationException("Task Scheduler accepted the worker but it did not publish a startup status within 10 seconds.");
-
-            using var state = JsonDocument.Parse(File.ReadAllText(statePath));
-            string? status = state.RootElement.TryGetProperty("Status", out var statusValue)
-                ? statusValue.GetString()
-                : null;
-            if (string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase))
+            if (startup.Status is null && selectedLogonType != fallbackLogonType)
             {
-                string? workerError = state.RootElement.TryGetProperty("Error", out var errorValue)
-                    ? errorValue.GetString()
-                    : null;
-                throw new InvalidOperationException("The scheduled EMPTY1 supervisor failed: " +
-                    (workerError ?? "Unknown worker error."));
+                // Stop an accepted-but-idle scheduled action before retrying with
+                // the alternate logon mode. Its worker has not reached child
+                // launch because the "running" state was never published.
+                try
+                {
+                    if (runningTaskObject is not null)
+                    {
+                        dynamic idleTask = runningTaskObject;
+                        idleTask.Stop(0);
+                    }
+                }
+                catch { }
+
+                Release(runningTaskObject);
+                runningTaskObject = null;
+                Release(registeredTaskObject);
+                registeredTaskObject = null;
+                if (taskRegistered)
+                {
+                    DeleteScheduledTask(taskName);
+                    taskRegistered = false;
+                }
+                try { if (File.Exists(statePath)) File.Delete(statePath); } catch { }
+
+                principal.LogonType = fallbackLogonType;
+                registeredTaskObject = rootFolder.RegisterTaskDefinition(
+                    taskName,
+                    definition,
+                    TaskCreateOrUpdate,
+                    user,
+                    null,
+                    fallbackLogonType,
+                    null);
+                taskRegistered = true;
+                dynamic alternateTask = registeredTaskObject;
+                runningTaskObject = alternateTask.Run(null);
+                selectedLogonType = fallbackLogonType;
+                startup = WaitForSupervisorStartup(statePath, TimeSpan.FromSeconds(10));
             }
 
-            return state.RootElement.TryGetProperty("ProcessId", out var processIdValue) &&
-                processIdValue.TryGetInt32(out int processId) ? processId : 0;
+            if (startup.Status is null)
+                throw new InvalidOperationException(
+                    "Task Scheduler did not launch the EMPTY1 supervisor in either password-free logon mode.");
+
+            if (string.Equals(startup.Status, "failed", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The scheduled EMPTY1 supervisor failed: " +
+                    (startup.Error ?? "Unknown worker error."));
+
+            if (!string.Equals(startup.Status, "running", StringComparison.OrdinalIgnoreCase) ||
+                startup.ProcessId <= 0)
+                throw new InvalidOperationException("The scheduled EMPTY1 supervisor did not publish a valid running process ID.");
+
+            return startup.ProcessId;
         }
         catch (Exception ex)
         {
@@ -254,6 +290,41 @@ internal static class DetachedProcessLauncher
             Release(rootFolderObject);
             Release(serviceObject);
         }
+    }
+
+    private static (string? Status, string? Error, int ProcessId) WaitForSupervisorStartup(
+        string statePath,
+        TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(statePath))
+            {
+                try
+                {
+                    using var state = JsonDocument.Parse(File.ReadAllText(statePath));
+                    string? status = state.RootElement.TryGetProperty("Status", out var statusValue)
+                        ? statusValue.GetString()
+                        : null;
+                    string? error = state.RootElement.TryGetProperty("Error", out var errorValue)
+                        ? errorValue.GetString()
+                        : null;
+                    int processId = state.RootElement.TryGetProperty("ProcessId", out var pidValue) &&
+                        pidValue.TryGetInt32(out int pid) ? pid : 0;
+
+                    if (string.Equals(status, "running", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase))
+                        return (status, error, processId);
+                }
+                catch (IOException) { }
+                catch (JsonException) { }
+            }
+
+            Thread.Sleep(100);
+        }
+
+        return (null, null, 0);
     }
 
     public static bool IsScheduledTaskRegistered(string? taskName)

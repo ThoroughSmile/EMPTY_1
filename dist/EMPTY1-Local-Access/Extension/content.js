@@ -269,6 +269,32 @@
     return actual.length >= 8 && submission.text.includes(actual);
   }
 
+  function findSendAuthorizedUser(submissions, unseenUsers, users, knownUsers, messages, now) {
+    // ChatGPT can render the submitted bubble with labels/formatting that differ
+    // from the editor's text. If exact matching fails, accept only the newest
+    // transcript user node, and only shortly after a real non-empty Send/Enter
+    // event. Older/lazy-loaded history cannot satisfy this fallback.
+    if (!unseenUsers.length || !users.length) return null;
+    const candidate = users[users.length - 1];
+    if (!unseenUsers.includes(candidate)) return null;
+
+    let latestKnownIndex = -1;
+    for (let i = 0; i < messages.length; i++) {
+      if (roleOf(messages[i]) === "user" && knownUsers.has(messages[i]))
+        latestKnownIndex = i;
+    }
+    if (messages.indexOf(candidate) <= latestKnownIndex) return null;
+
+    for (let i = submissions.length - 1; i >= 0; i--) {
+      const submission = submissions[i];
+      if (submission.href !== new URL(location.href).pathname) continue;
+      const age = now - submission.time;
+      if (age < 0 || age > 10000) continue;
+      return { submissionIndex: i, userNode: candidate };
+    }
+    return null;
+  }
+
   function scanMessages() {
     const currentPath = new URL(location.href).pathname;
     if (activeConversation !== currentPath) {
@@ -351,6 +377,15 @@
           matchedUser = unseenUsers[j];
           break;
         }
+      }
+    }
+
+    if (!matchedUser) {
+      const fallback = findSendAuthorizedUser(
+        pendingSubmissions, unseenUsers, users, knownUsers, messages, now);
+      if (fallback) {
+        matchedSubmission = fallback.submissionIndex;
+        matchedUser = fallback.userNode;
       }
     }
 

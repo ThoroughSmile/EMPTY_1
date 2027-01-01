@@ -701,6 +701,8 @@ internal sealed class SetupForm : Form
     {
         if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("EMPTY1 does not follow symbolic links or junctions while copying directories.");
+        if (WorkspacePolicy.IsWithin(source, target))
+            throw new IOException("The copy destination cannot be inside the source directory.");
 
         Directory.CreateDirectory(target);
         var enumeration = new EnumerationOptions
@@ -740,6 +742,8 @@ internal static class RuntimeDeployment
             throw new DirectoryNotFoundException("The application runtime folder is missing: " + sourceDirectory);
         if ((File.GetAttributes(sourceDirectory) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("EMPTY1 does not follow symbolic links or junctions while deploying its runtime.");
+        if (WorkspacePolicy.IsWithin(sourceDirectory, destinationDirectory))
+            throw new IOException("The runtime deployment destination cannot be inside its source folder.");
         Directory.CreateDirectory(destinationDirectory);
         var enumeration = new EnumerationOptions
         {

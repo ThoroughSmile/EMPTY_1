@@ -568,7 +568,7 @@
         return;
       }
 
-      const sendDeadline = Math.min(deadline, Date.now() + 10000);
+      const sendDeadline = deadline;
       function waitForSendButton() {
         if (!sameConversation()) {
           finish("Conversation changed while the result was being prepared. The result was left unsent.", true, false);

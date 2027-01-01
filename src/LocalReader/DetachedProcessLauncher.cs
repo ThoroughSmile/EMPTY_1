@@ -58,7 +58,7 @@ internal static class DetachedProcessLauncher
         {
             int error = Marshal.GetLastWin32Error();
             throw new Win32Exception(error,
-                "Windows could not start a detached background worker. The browser may not permit child processes to break away from its process job.");
+                "Windows could not start a detached background worker (Win32 error " + error + "). The browser may not permit child processes to break away from its process job.");
         }
 
         try { return checked((int)process.dwProcessId); }

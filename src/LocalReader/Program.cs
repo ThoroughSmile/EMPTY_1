@@ -763,7 +763,12 @@ internal static class SelfTest
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (started is null) return 144;
             if (!started.Ok)
-                return started.Error?.Contains("detached background worker", StringComparison.OrdinalIgnoreCase) == true ? 145 : 146;
+            {
+                string error = started.Error ?? "";
+                if (error.Contains("(Win32 error 5)", StringComparison.OrdinalIgnoreCase)) return 155;
+                if (error.Contains("(Win32 error 87)", StringComparison.OrdinalIgnoreCase)) return 156;
+                return error.Contains("detached background worker", StringComparison.OrdinalIgnoreCase) ? 157 : 146;
+            }
             if (string.IsNullOrWhiteSpace(started.JobId)) return 147;
 
             for (int attempt = 0; attempt < 100; attempt++)

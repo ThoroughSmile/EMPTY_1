@@ -156,10 +156,6 @@ internal static class DetachedProcessLauncher
 
             dynamic registeredTask = registeredTaskObject;
             runningTaskObject = registeredTask.Run(null);
-            dynamic runningTask = runningTaskObject;
-            int processId = 0;
-            try { processId = Convert.ToInt32(runningTask.EnginePID); }
-            catch { }
 
             // Do not report success merely because Task Scheduler accepted the
             // registration. The supervisor must start and publish its first state.
@@ -184,7 +180,8 @@ internal static class DetachedProcessLauncher
                     (workerError ?? "Unknown worker error."));
             }
 
-            return processId;
+            return state.RootElement.TryGetProperty("ProcessId", out var processIdValue) &&
+                processIdValue.TryGetInt32(out int processId) ? processId : 0;
         }
         catch (Exception ex)
         {

@@ -733,13 +733,34 @@ internal static class SelfTest
             // then exchange a length-prefixed request over the inherited standard streams.
             if (!NativeHostProcessTest(root, file)) return 12;
             int backgroundTest = NativeHostBackgroundProcessTest(root);
-            if (backgroundTest != 0) return backgroundTest;
+            if (backgroundTest != 0)
+            {
+                WriteDiagnostic("Native host background-process integration test returned code " + backgroundTest + ".");
+                return backgroundTest;
+            }
             string elevationRequestPath = Path.Combine(root, "elevation.request.json");
-            if (ElevatedRunner.ResponsePathFor(elevationRequestPath) != Path.Combine(root, "elevation.request.response.json")) return 15;
-            return DevelopmentToolsSelfTest.Run();
+            if (ElevatedRunner.ResponsePathFor(elevationRequestPath) != Path.Combine(root, "elevation.request.response.json"))
+            {
+                WriteDiagnostic("Elevated response file path assertion failed.");
+                return 15;
+            }
+            int developmentTest = DevelopmentToolsSelfTest.Run();
+            if (developmentTest != 0)
+                WriteDiagnostic("Development-tool self-test returned code " + developmentTest + ".");
+            return developmentTest;
         }
         catch { return 13; }
         finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
+    private static void WriteDiagnostic(string message)
+    {
+        try
+        {
+            string path = Path.Combine(Path.GetTempPath(), "EMPTY1-selftest-" + Environment.ProcessId + ".txt");
+            File.WriteAllText(path, message, new UTF8Encoding(false));
+        }
+        catch { }
     }
 
     private static bool NativeHostProcessTest(string root, string file)
@@ -851,10 +872,11 @@ internal static class SelfTest
             if (started is null) return 144;
             if (!started.Ok)
             {
-                string error = started.Error ?? "";
+                string error = started.Error ?? "The native host returned an empty error.";
+                WriteDiagnostic("Background start response failed: " + error);
                 if (error.Contains("(Win32 error 5)", StringComparison.OrdinalIgnoreCase)) return 155;
                 if (error.Contains("(Win32 error 87)", StringComparison.OrdinalIgnoreCase)) return 156;
-                return error.Contains("detached background worker", StringComparison.OrdinalIgnoreCase) ? 157 : 146;
+                return 146;
             }
             if (string.IsNullOrWhiteSpace(started.JobId)) return 147;
 
@@ -871,8 +893,9 @@ internal static class SelfTest
             }
             return 152;
         }
-        catch
+        catch (Exception ex)
         {
+            WriteDiagnostic("Native background-process self-test threw: " + ex);
             return 153;
         }
     }

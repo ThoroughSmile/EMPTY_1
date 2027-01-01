@@ -69,7 +69,11 @@ jobs:
         shell: pwsh
         run: |
           $test = Start-Process -FilePath "$PWD/dist/EMPTY1-Local-Access/EMPTY1.Reader.exe" -ArgumentList "--self-test" -Wait -PassThru
-          if ($test.ExitCode -ne 0) { throw "Local file access self-test failed with exit code $($test.ExitCode)" }
+          if ($test.ExitCode -ne 0) {
+            $diagnostic = Join-Path $env:TEMP "EMPTY1-selftest-$($test.Id).txt"
+            $details = if (Test-Path $diagnostic) { Get-Content $diagnostic -Raw; Remove-Item $diagnostic -Force } else { "No diagnostic file was written." }
+            throw "Local file access self-test failed with exit code $($test.ExitCode). $details"
+          }
           Write-Host "All Windows native host, file-operation, background-process, package metadata, and integration self-tests passed."
           $source = Get-ChildItem Extension -File -Recurse
           foreach ($file in $source) {

@@ -154,6 +154,7 @@ internal static class DetachedProcessLauncher
             string preferredLogonName = preferredLogonType == TaskLogonInteractiveToken
                 ? "interactive-token"
                 : "S4U";
+            int selectedLogonType = preferredLogonType;
 
             try
             {
@@ -202,6 +203,7 @@ internal static class DetachedProcessLauncher
 
                     dynamic scheduledTask = registeredTaskObject;
                     runningTaskObject = scheduledTask.Run(null);
+                    selectedLogonType = fallbackLogonType;
                 }
                 catch (Exception fallbackError)
                 {

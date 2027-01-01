@@ -1120,11 +1120,13 @@ internal static class SelfTest
             Directory.CreateDirectory(Path.Combine(runtimeNestedSource, "payload"));
             File.WriteAllText(Path.Combine(runtimeNestedSource, "root.dll"), "root");
             File.WriteAllText(Path.Combine(runtimeNestedSource, "payload", "asset.dll"), "asset");
-            string runtimeNestedTarget = Path.Combine(runtimeNestedSource, "payload", "chosen", "Runtime");
+            // The real installer creates a uniquely named staging sibling under
+            // the selected parent; that staging subtree must never be copied.
+            string runtimeNestedTarget = Path.Combine(runtimeNestedSource, ".EMPTY1-LocalAccess.installing-test", "Runtime");
             RuntimeDeployment.CopyFiles(runtimeNestedSource, runtimeNestedTarget);
             if (File.ReadAllText(Path.Combine(runtimeNestedTarget, "root.dll")) != "root") return 79;
             if (File.ReadAllText(Path.Combine(runtimeNestedTarget, "payload", "asset.dll")) != "asset") return 80;
-            if (Directory.Exists(Path.Combine(runtimeNestedTarget, "payload", "chosen"))) return 81;
+            if (Directory.Exists(Path.Combine(runtimeNestedTarget, ".EMPTY1-LocalAccess.installing-test"))) return 81;
 
             string extensionSource = Path.Combine(root, "extension-source");
             Directory.CreateDirectory(Path.Combine(extensionSource, "chromium"));

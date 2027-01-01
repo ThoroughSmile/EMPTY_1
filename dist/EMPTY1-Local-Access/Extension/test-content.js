@@ -56,15 +56,18 @@ assistants.push(oldAssistant);
 intervals[0]();
 assert.equal(sent.length, 0, "Old conversation markers must never run after load");
 
+// Reproduce the ChatGPT timing race: an empty assistant placeholder is inserted
+// after submission but before the new user message appears in the DOM.
 listeners.submit({ target: { querySelector() { return {}; } } });
+const earlyPlaceholder = { innerText: "" };
+assistants.push(earlyPlaceholder);
+intervals[0]();
 const newUser = { innerText: "Please read the source file now." };
 users.push(newUser);
-const newAssistant = {
-  innerText: '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]'
-};
-assistants.push(newAssistant);
 intervals[0]();
-assert.equal(sent.length, 1, "A tool marker in the new assistant response should run");
+earlyPlaceholder.innerText = '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]';
+intervals[0]();
+assert.equal(sent.length, 1, "A marker in an early-created assistant placeholder must run");
 assert.equal(sent[0].type, "EMPTY1_TOOL");
 assert.equal(sent[0].command.action, "read");
 assert.equal(sent[0].command.path, "D:\\AI\\model_playground\\bot.py.txt");
@@ -72,13 +75,15 @@ assert.equal(sent[0].command.path, "D:\\AI\\model_playground\\bot.py.txt");
 intervals[0]();
 assert.equal(sent.length, 1, "The same response marker must not execute twice");
 
+// A second assistant message in the same response must also be considered.
 listeners.submit({ target: { querySelector() { return {}; } } });
 const nextUser = { innerText: "Read the log range." };
 users.push(nextUser);
+const reasoningMessage = { innerText: "Working through the request." };
 const nextAssistant = { innerText: '[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]' };
-assistants.push(nextAssistant);
+assistants.push(reasoningMessage, nextAssistant);
 intervals[0]();
-assert.equal(sent.length, 2, "Legacy read requests remain supported in a new assistant response");
+assert.equal(sent.length, 2, "A later assistant message in the same turn must be scanned");
 assert.equal(sent[1].command.action, "read");
 assert.equal(sent[1].command.path, "D:\\AI\\logs\\latest.log");
 assert.equal(sent[1].command.startLine, 20);

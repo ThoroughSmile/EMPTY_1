@@ -9,6 +9,8 @@
   const baselineAssistants = new WeakSet();
   const processedByMessage = new WeakMap();
   const pendingSubmissions = [];
+  const commandQueue = [];
+  let commandInFlight = false;
   let activeUser = null;
   let activeUserText = "";
   let activeConversation = new URL(location.href).pathname;
@@ -399,27 +401,74 @@
   }
 
   function execute(command) {
-    const action = String(command.action || "").toLowerCase();
-    const pathActions = ["read", "list", "search", "write", "create", "update", "replace", "edit", "patch", "copy", "move", "delete", "mkdir"];
-    if (pathActions.includes(action) && !command.path) {
-      setStatus("Request is missing its path. Nothing was run.", true);
+    if (commandQueue.length >= 20) {
+      setStatus("Too many EMPTY1 requests were queued in one assistant response. Remaining requests were rejected.", true);
+      commandQueue.length = 0;
       return;
     }
 
+    commandQueue.push({
+      command,
+      conversationPath: new URL(location.href).pathname
+    });
+    drainCommandQueue();
+  }
+
+  function drainCommandQueue() {
+    if (commandInFlight || commandQueue.length === 0) return;
+
+    const entry = commandQueue.shift();
+    const command = entry.command;
+    const action = String(command.action || "").toLowerCase();
+    const pathActions = ["read", "list", "search", "write", "create", "update", "replace", "edit", "patch", "copy", "move", "delete", "mkdir"];
+
+    const complete = delivered => {
+      commandInFlight = false;
+      if (!delivered) commandQueue.length = 0;
+      if (commandQueue.length) setTimeout(drainCommandQueue, 0);
+    };
+
+    if (entry.conversationPath !== new URL(location.href).pathname) {
+      setStatus("Queued EMPTY1 request was not run because the conversation changed.", true);
+      complete(false);
+      return;
+    }
+
+    if (pathActions.includes(action) && !command.path) {
+      setStatus("Request is missing its path. Nothing was run.", true);
+      complete(true);
+      return;
+    }
+
+    commandInFlight = true;
     setStatus("Detected " + action + " request. Contacting Windows…");
+
+    const returnResult = (payload, isError = false) => {
+      if (isError) setStatus(payload, true);
+      if (window.__EMPTY1_TEST_MODE__) {
+        complete(true);
+        return;
+      }
+      submitResult(payload, entry.conversationPath, complete);
+    };
+
     try {
       chrome.runtime.sendMessage({ type: "EMPTY1_TOOL", command }, response => {
         const lastError = chrome.runtime.lastError;
         if (lastError) {
-          const message = "Extension/native messaging error: " + lastError.message;
-          setStatus(message, true);
-          submitResult(["[EMPTY1 TOOL RESULT]", "Operation: " + action, message].join("\n"));
+          returnResult([
+            "[EMPTY1 TOOL RESULT]",
+            "Operation: " + action,
+            "Extension/native messaging error: " + lastError.message
+          ].join("\n"), true);
           return;
         }
         if (!response) {
-          const message = "The Windows native host returned no response.";
-          setStatus(message, true);
-          submitResult(["[EMPTY1 TOOL RESULT]", "Operation: " + action, message].join("\n"));
+          returnResult([
+            "[EMPTY1 TOOL RESULT]",
+            "Operation: " + action,
+            "The Windows native host returned no response."
+          ].join("\n"), true);
           return;
         }
 
@@ -428,18 +477,19 @@
         else
           setStatus("Windows completed " + action + ". Returning the actual result to ChatGPT…");
 
-        const payload = [
+        returnResult([
           "[EMPTY1 TOOL RESULT]",
           "Operation: " + action,
           "This is the actual result returned by the local Windows program.",
           JSON.stringify(response, null, 2)
-        ].join("\n");
-        submitResult(payload);
+        ].join("\n"));
       });
     } catch (error) {
-      const message = "Could not contact the extension background service: " + error.message;
-      setStatus(message, true);
-      submitResult(["[EMPTY1 TOOL RESULT]", "Operation: " + action, message].join("\n"));
+      returnResult([
+        "[EMPTY1 TOOL RESULT]",
+        "Operation: " + action,
+        "Could not contact the extension background service: " + error.message
+      ].join("\n"), true);
     }
   }
 
@@ -459,47 +509,105 @@
     return composerText(composer).includes("[EMPTY1 TOOL RESULT]");
   }
 
-  function submitResult(text) {
-    const deadline = Date.now() + 15000;
+  function isAssistantGenerating() {
+    return !!(
+      document.querySelector('[data-testid="stop-button"]') ||
+      document.querySelector('button[aria-label*="Stop generating" i]') ||
+      document.querySelector('button[aria-label*="Stop streaming" i]') ||
+      document.querySelector('button[title*="Stop generating" i]')
+    );
+  }
+
+  function submitResult(text, expectedConversationPath, onComplete) {
+    const deadline = Date.now() + 60000;
+    let completed = false;
+
+    function finish(statusMessage, isError, delivered) {
+      if (completed) return;
+      completed = true;
+      setStatus(statusMessage, !!isError);
+      onComplete?.(!!delivered);
+    }
+
+    function sameConversation() {
+      return new URL(location.href).pathname === expectedConversationPath;
+    }
+
     function attempt() {
-      const composer = findComposer();
-      if (!composer) {
-        if (Date.now() < deadline) return setTimeout(attempt, 350);
-        setStatus("Operation returned, but ChatGPT's message box was not found. Result was not sent.", true);
+      if (!sameConversation()) {
+        finish("Operation returned, but the conversation changed. The result was not sent to a different chat.", true, false);
+        return;
+      }
+      if (Date.now() >= deadline) {
+        finish("Operation returned, but ChatGPT did not become ready to receive the result. Nothing was sent.", true, false);
+        return;
+      }
+      if (isAssistantGenerating()) {
+        setTimeout(attempt, 300);
         return;
       }
 
-      if (composerText(composer).trim()) {
-        if (Date.now() < deadline) return setTimeout(attempt, 500);
-        setStatus("Operation returned, but the message box contains your draft. Result was not sent or allowed to overwrite it.", true);
+      const composer = findComposer();
+      if (!composer) {
+        setTimeout(attempt, 300);
+        return;
+      }
+      const disabled = composer.disabled ||
+        composer.getAttribute?.("aria-disabled") === "true" ||
+        composer.getAttribute?.("contenteditable") === "false";
+      if (disabled || composerText(composer).trim()) {
+        setTimeout(attempt, 400);
         return;
       }
 
       if (!insertIntoComposer(composer, text)) {
-        setStatus("Operation returned, but ChatGPT rejected the result text. Result was not sent.", true);
+        finish("Operation returned, but ChatGPT rejected the result text. Result was not sent.", true, false);
         return;
       }
 
-      setTimeout(() => {
+      const sendDeadline = Math.min(deadline, Date.now() + 10000);
+      function waitForSendButton() {
+        if (!sameConversation()) {
+          finish("Conversation changed while the result was being prepared. The result was left unsent.", true, false);
+          return;
+        }
         const sendButton = findSendButton();
         if (!sendButton || sendButton.disabled) {
-          setStatus("Result is in the message box, but ChatGPT's Send button is unavailable. Nothing was sent.", true);
+          if (Date.now() < sendDeadline) {
+            setTimeout(waitForSendButton, 200);
+          } else {
+            finish("Result is in the message box, but ChatGPT's Send button did not become available. Nothing was clicked.", true, false);
+          }
           return;
         }
 
         const previousUserCount = document.querySelectorAll('[data-message-author-role="user"]').length;
         sendButton.click();
-        setTimeout(() => {
+
+        const confirmDeadline = Date.now() + 15000;
+        function confirmSend() {
+          if (!sameConversation()) {
+            finish("Conversation changed after Send was clicked. Delivery could not be confirmed.", true, false);
+            return;
+          }
           const users = Array.from(document.querySelectorAll('[data-message-author-role="user"]'));
           const newest = users[users.length - 1];
           const visible = newest ? (newest.innerText || newest.textContent || "") : "";
-          if (users.length > previousUserCount && visible.includes("[EMPTY1 TOOL RESULT]"))
-            setStatus("Tool result was returned to ChatGPT and confirmed in the conversation.");
-          else
-            setStatus("Send was clicked, but the returned result is not yet visible as a chat message.", true);
-        }, 900);
-      }, 400);
+          if (users.length > previousUserCount && visible.includes("[EMPTY1 TOOL RESULT]")) {
+            finish("Tool result was returned to ChatGPT and confirmed in the conversation.", false, true);
+            return;
+          }
+          if (Date.now() < confirmDeadline) {
+            setTimeout(confirmSend, 250);
+          } else {
+            finish("Send was clicked, but the returned result did not appear as a chat message. Delivery was not confirmed.", true, false);
+          }
+        }
+        setTimeout(confirmSend, 250);
+      }
+      setTimeout(waitForSendButton, 200);
     }
+
     attempt();
   }
 

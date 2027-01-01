@@ -413,8 +413,8 @@ internal sealed class SetupForm : Form
         {
             using var key = Registry.CurrentUser.OpenSubKey(keyPath, false);
             if (key is null) return true;
-            string? registeredManifest = key.GetValue("");
-            if (registeredManifest is not string manifest ||
+            object? registeredValue = key.GetValue("");
+            if (registeredValue is not string manifest ||
                 !IsOwnedRegistrationPath(manifest, expectedManifest))
                 return false;
 

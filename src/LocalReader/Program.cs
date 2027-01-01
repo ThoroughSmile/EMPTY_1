@@ -2240,8 +2240,8 @@ internal static class ProcessSupervisor
                     // task even if its worker never wrote the first state file.
                     if (Directory.GetLastWriteTimeUtc(directory) < cutoff.UtcDateTime)
                     {
-                        CleanupScheduledTaskRegistration(directory);
-                        Directory.Delete(directory, true);
+                        if (CleanupScheduledTaskRegistration(directory))
+                            Directory.Delete(directory, true);
                     }
                     continue;
                 }
@@ -2252,7 +2252,8 @@ internal static class ProcessSupervisor
                     finished >= cutoff)
                     continue;
 
-                CleanupScheduledTaskIfTerminal(directory, state);
+                if (!CleanupScheduledTaskIfTerminal(directory, state))
+                    continue;
                 Directory.Delete(directory, true);
             }
             catch
@@ -2376,23 +2377,23 @@ internal static class ProcessSupervisor
         }
     }
 
-    private static void CleanupScheduledTaskRegistration(string directory)
+    private static bool CleanupScheduledTaskRegistration(string directory)
     {
         try
         {
             string requestPath = Path.Combine(directory, "request.json");
-            if (!File.Exists(requestPath)) return;
+            if (!File.Exists(requestPath)) return true;
             var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions);
-            if (!string.IsNullOrWhiteSpace(request?.ScheduledTaskName))
+            return string.IsNullOrWhiteSpace(request?.ScheduledTaskName) ||
                 DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName);
         }
-        catch { }
+        catch { return false; }
     }
 
-    private static void CleanupScheduledTaskIfTerminal(string directory, JobState? state)
+    private static bool CleanupScheduledTaskIfTerminal(string directory, JobState? state)
     {
         if (state?.Status is not ("completed" or "failed" or "timedOut" or "stopped"))
-            return;
+            return false;
 
         try
         {
@@ -2419,9 +2420,9 @@ internal static class ProcessSupervisor
                 catch (System.ComponentModel.Win32Exception) { return; }
             }
 
-            CleanupScheduledTaskRegistration(directory);
+            return CleanupScheduledTaskRegistration(directory);
         }
-        catch { }
+        catch { return false; }
     }
 
     internal static string? GetWorkingDirectory(string? jobId)

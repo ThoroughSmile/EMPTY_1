@@ -341,9 +341,9 @@ internal static class DetachedProcessLauncher
         try
         {
             Type? serviceType = Type.GetTypeFromProgID("Schedule.Service");
-            if (serviceType is null) return false;
+            if (serviceType is null) return true; // Unknown is treated as still registered.
             serviceObject = Activator.CreateInstance(serviceType);
-            if (serviceObject is null) return false;
+            if (serviceObject is null) return true;
             dynamic service = serviceObject;
             service.Connect();
             rootFolderObject = service.GetFolder("\\");
@@ -351,7 +351,15 @@ internal static class DetachedProcessLauncher
             taskObject = rootFolder.GetTask(taskName);
             return taskObject is not null;
         }
-        catch (COMException) { return false; }
+        catch (COMException ex) when (
+            unchecked((uint)ex.HResult) is 0x8004130F or 0x80070002)
+        {
+            return false; // Task Scheduler's documented task-not-found results.
+        }
+        catch
+        {
+            return true; // Permission/service/COM errors are not proof of removal.
+        }
         finally
         {
             Release(taskObject);
@@ -360,20 +368,21 @@ internal static class DetachedProcessLauncher
         }
     }
 
-    public static void DeleteScheduledTask(string? taskName)
+    public static bool DeleteScheduledTask(string? taskName)
     {
-        if (string.IsNullOrWhiteSpace(taskName) ||
-            !taskName.StartsWith("EMPTY1-", StringComparison.Ordinal))
-            return;
+        if (string.IsNullOrWhiteSpace(taskName))
+            return true;
+        if (!taskName.StartsWith("EMPTY1-", StringComparison.Ordinal))
+            return false;
 
         object? serviceObject = null;
         object? rootFolderObject = null;
         try
         {
             Type? serviceType = Type.GetTypeFromProgID("Schedule.Service");
-            if (serviceType is null) return;
+            if (serviceType is null) return false;
             serviceObject = Activator.CreateInstance(serviceType);
-            if (serviceObject is null) return;
+            if (serviceObject is null) return false;
             dynamic service = serviceObject;
             service.Connect();
             rootFolderObject = service.GetFolder("\\");
@@ -386,6 +395,8 @@ internal static class DetachedProcessLauncher
             Release(rootFolderObject);
             Release(serviceObject);
         }
+
+        return !IsScheduledTaskRegistered(taskName);
     }
 
     private static string Quote(string value)

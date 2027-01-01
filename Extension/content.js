@@ -7,12 +7,11 @@
   const userSelector = '[data-message-author-role="user"]';
   const assistantSelector = '[data-message-author-role="assistant"]';
   const knownUsers = new WeakSet();
-  const knownAssistants = new WeakSet();
   const processedByMessage = new WeakMap();
   let waitingForUserMessage = false;
   let expectedUserText = "";
-  let waitingForAssistant = false;
-  let activeAssistant = null;
+  let currentTurnHasUser = false;
+  let assistantBaseline = new Set();
 
   function normalize(value) {
     return String(value || "").replace(/\s+/g, " ").trim();
@@ -42,16 +41,18 @@
   }
 
   function armTurn() {
-    const currentText = composerText();
-    if (currentText) expectedUserText = currentText;
-    else if (!waitingForUserMessage) expectedUserText = "";
+    // ChatGPT can create an empty assistant response node before its user message
+    // becomes visible. Snapshot assistant nodes at submission so that early nodes
+    // remain eligible when their message content arrives.
+    if (waitingForUserMessage) return;
+    expectedUserText = composerText();
     waitingForUserMessage = true;
-    waitingForAssistant = false;
-    activeAssistant = null;
+    currentTurnHasUser = false;
+    assistantBaseline = new Set(document.querySelectorAll(assistantSelector));
   }
 
-  // Arm only on a real submission, then require its newly-rendered user message
-  // before accepting a new assistant response. Hydration and refreshes cannot run tools.
+  // Arm only on a real submission. Repeated click + submit events for the same
+  // turn must not replace the assistant baseline or lose an early response node.
   document.addEventListener("submit", event => {
     if (event.target?.querySelector?.('[contenteditable="true"][data-testid="prompt-textarea"], textarea')) armTurn();
   }, true);
@@ -101,32 +102,30 @@
       const submittedText = normalize(node.innerText || node.textContent);
       if (!expectedUserText || submittedText.includes(expectedUserText)) {
         waitingForUserMessage = false;
-        waitingForAssistant = true;
+        currentTurnHasUser = true;
       }
     }
 
+    if (!currentTurnHasUser) return;
+
+    // Process every assistant node created after this user submission, not just
+    // the first one. ChatGPT may insert a placeholder early or split a response
+    // into multiple assistant messages before the final visible response.
     const assistants = Array.from(document.querySelectorAll(assistantSelector));
     for (const node of assistants) {
-      if (knownAssistants.has(node)) continue;
-      knownAssistants.add(node);
-      if (waitingForAssistant && !activeAssistant) {
-        activeAssistant = node;
-        waitingForAssistant = false;
+      if (assistantBaseline.has(node)) continue;
+      const text = node.innerText || node.textContent || "";
+      let processed = processedByMessage.get(node);
+      if (!processed) {
+        processed = new Set();
+        processedByMessage.set(node, processed);
       }
-    }
 
-    if (!activeAssistant) return;
-    const text = activeAssistant.innerText || activeAssistant.textContent || "";
-    let processed = processedByMessage.get(activeAssistant);
-    if (!processed) {
-      processed = new Set();
-      processedByMessage.set(activeAssistant, processed);
-    }
-
-    for (const item of parseCommands(text)) {
-      if (processed.has(item.key)) continue;
-      processed.add(item.key);
-      execute(item.command);
+      for (const item of parseCommands(text)) {
+        if (processed.has(item.key)) continue;
+        processed.add(item.key);
+        execute(item.command);
+      }
     }
   }
 
@@ -199,9 +198,8 @@
     attempt();
   }
 
-  // Existing user and assistant messages are baseline history, never executable commands.
+  // Existing conversation messages are baseline history, never executable commands.
   for (const node of document.querySelectorAll(userSelector)) knownUsers.add(node);
-  for (const node of document.querySelectorAll(assistantSelector)) knownAssistants.add(node);
 
   const observer = new MutationObserver(scanAssistant);
   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });

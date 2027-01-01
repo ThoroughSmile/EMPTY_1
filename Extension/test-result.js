@@ -1,0 +1,221 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const source = fs.readFileSync(__dirname + "/content.js", "utf8");
+
+const messages = [];
+const sent = [];
+const intervals = [];
+const listeners = {};
+const timers = [];
+const statusNodes = [];
+let observerCallback = null;
+let generating = true;
+let sendClicks = 0;
+let nextTimerId = 0;
+
+function message(role, text) {
+  return {
+    innerText: text || "",
+    textContent: text || "",
+    isConnected: true,
+    getAttribute(name) {
+      return name === "data-message-author-role" ? role : null;
+    }
+  };
+}
+
+const body = {
+  appendChild(node) {
+    node.isConnected = true;
+    statusNodes.push(node);
+  }
+};
+
+const composer = {
+  innerText: "",
+  textContent: "",
+  value: "",
+  disabled: false,
+  focus() {},
+  contains(node) { return node === this; },
+  getAttribute(name) {
+    if (name === "contenteditable") return "true";
+    return null;
+  },
+  dispatchEvent() {}
+};
+
+const sendButton = {
+  disabled: false,
+  getAttribute(name) {
+    if (name === "data-testid") return "send-button";
+    if (name === "aria-label") return "Send message";
+    return null;
+  },
+  closest(selector) { return selector === "button" ? this : null; },
+  click() {
+    sendClicks++;
+    for (const callback of listeners.click || []) callback({ target: this });
+    const submittedText = composer.innerText || composer.textContent || "";
+    messages.push(message("user", submittedText));
+    composer.innerText = "";
+    composer.textContent = "";
+    if (observerCallback) observerCallback();
+  }
+};
+
+const stopButton = {
+  disabled: false,
+  getAttribute(name) {
+    if (name === "data-testid") return "stop-button";
+    if (name === "aria-label") return "Stop generating";
+    return null;
+  }
+};
+
+const document = {
+  body,
+  documentElement: {},
+  createElement() {
+    return {
+      id: "",
+      style: {},
+      isConnected: true,
+      setAttribute() {},
+      textContent: ""
+    };
+  },
+  querySelector(selector) {
+    if (selector === '[data-testid="stop-button"]') return generating ? stopButton : null;
+    if (selector === '[data-testid="prompt-textarea"]' ||
+        selector === '[contenteditable="true"][data-testid="prompt-textarea"]' ||
+        selector === '[contenteditable="true"][role="textbox"]' ||
+        selector === '[contenteditable="true"]') return composer;
+    if (selector === '[data-testid="send-button"]') return sendButton;
+    return null;
+  },
+  querySelectorAll(selector) {
+    if (selector === "[data-message-author-role]") return messages;
+    if (selector === '[data-message-author-role="user"]')
+      return messages.filter(node => node.getAttribute("data-message-author-role") === "user");
+    if (selector === "button") return generating ? [sendButton, stopButton] : [sendButton];
+    return [];
+  },
+  addEventListener(name, callback) {
+    (listeners[name] ||= []).push(callback);
+  },
+  execCommand(command, showUI, text) {
+    composer.innerText = text;
+    composer.textContent = text;
+    return true;
+  }
+};
+
+class FakeMutationObserver {
+  constructor(callback) { observerCallback = callback; }
+  observe() {}
+}
+class FakeInputEvent {}
+
+const window = {
+  setInterval(callback) {
+    intervals.push(callback);
+    return intervals.length;
+  }
+};
+
+const chrome = {
+  runtime: {
+    lastError: null,
+    sendMessage(request, callback) {
+      sent.push(request);
+      if (request.type === "EMPTY1_HEALTHCHECK") {
+        callback({ ok: true, content: "ready" });
+      } else if (request.type === "EMPTY1_TOOL") {
+        callback({
+          ok: true,
+          action: "read",
+          path: request.command.path,
+          content: "actual local file contents",
+          sizeBytes: 28
+        });
+      }
+    }
+  }
+};
+
+const context = {
+  window,
+  document,
+  chrome,
+  location: { href: "https://chatgpt.com/c/result-test" },
+  MutationObserver: FakeMutationObserver,
+  console: { info() {}, error() {} },
+  Date,
+  URL,
+  InputEvent: FakeInputEvent,
+  HTMLTextAreaElement: class {},
+  setTimeout(callback, delay) {
+    const id = ++nextTimerId;
+    timers.push({ id, callback, delay, cancelled: false });
+    return id;
+  },
+  clearTimeout(id) {
+    const timer = timers.find(item => item.id === id);
+    if (timer) timer.cancelled = true;
+  }
+};
+
+function flushTimers(maxCallbacks = 100) {
+  let executed = 0;
+  while (timers.length && executed < maxCallbacks) {
+    const timer = timers.shift();
+    if (!timer.cancelled) {
+      timer.callback();
+      executed++;
+    }
+  }
+  assert.ok(executed < maxCallbacks, "Timer queue did not settle; possible result-delivery retry loop.");
+}
+
+messages.push(message("user", "Old page prompt"));
+messages.push(message("assistant", "Old response"));
+
+vm.runInNewContext(source, context, { filename: "content.js" });
+assert.equal(sent[0].type, "EMPTY1_HEALTHCHECK");
+assert.equal(statusNodes.length, 1);
+
+composer.innerText = "Read D:\\AI\\notes.txt";
+composer.textContent = composer.innerText;
+listeners.click[0]({ target: sendButton });
+messages.push(message("user", "Read D:\\AI\\notes.txt"));
+composer.innerText = "";
+composer.textContent = "";
+intervals[0]();
+
+const assistant = message("assistant",
+  '[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\notes.txt"}]]');
+messages.push(assistant);
+intervals[0]();
+
+assert.equal(sent.filter(item => item.type === "EMPTY1_TOOL").length, 1,
+  "The genuine submitted assistant marker must invoke the native host.");
+assert.equal(sendClicks, 0,
+  "EMPTY1 must not send a tool result while ChatGPT is still generating.");
+
+generating = false;
+flushTimers();
+
+const users = messages.filter(node => node.getAttribute("data-message-author-role") === "user");
+assert.equal(sendClicks, 1, "The result should be sent exactly once after ChatGPT becomes ready.");
+assert.equal(users.length, 3, "The conversation should contain the original prompt and returned tool result.");
+const returned = users[2].innerText || users[2].textContent;
+assert.ok(returned.includes("[EMPTY1 TOOL RESULT]"));
+assert.ok(returned.includes("actual local file contents"));
+assert.ok(statusNodes[0].textContent.includes("confirmed in the conversation"));
+assert.equal(composer.innerText, "", "The result should not remain stuck in the composer.");
+
+console.log("EMPTY1 result delivery waits for generation and confirms the returned message.");

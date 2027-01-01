@@ -46,6 +46,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Chromium content.js syntax check failed" }
           node Extension/test-content.js
           if ($LASTEXITCODE -ne 0) { throw "content.js behavior tests failed" }
+          node Extension/test-result.js
+          if ($LASTEXITCODE -ne 0) { throw "content.js result-delivery tests failed" }
           node Extension/test-background.js
           if ($LASTEXITCODE -ne 0) { throw "background native-messaging tests failed" }
           $manifest = Get-Content Extension/manifest.json -Raw | ConvertFrom-Json

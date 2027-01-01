@@ -593,7 +593,14 @@ internal sealed class SetupForm : Form
             }
 
             if (File.Exists(runtimeExe) && File.Exists(firefoxManifest))
+            {
                 CheckNativeHostManifest(firefoxManifest, runtimeExe, "allowed_extensions", firefoxId, "Firefox", failures);
+                var probe = NativeHostDiagnostics.Probe(runtimeExe, firefoxManifest, firefoxId);
+                if (!probe.Ok)
+                    failures.Add("Installed Firefox native-host handshake failed: " + (probe.Error ?? "No response."));
+                else if (!SetupForm.IsOwnedRegistrationPath(probe.Path, runtimeExe))
+                    failures.Add("Installed Firefox native host responded, but reported an unexpected executable path: " + (probe.Path ?? "(missing path)"));
+            }
             if (File.Exists(runtimeExe) && File.Exists(chromiumManifest) && !string.IsNullOrEmpty(chromiumId))
                 CheckNativeHostManifest(chromiumManifest, runtimeExe, "allowed_origins",
                     "chrome-extension://" + chromiumId + "/", "Chromium", failures);
@@ -936,6 +943,92 @@ internal static class NativeHost
     }
 }
 
+internal static class NativeHostDiagnostics
+{
+    private const int MaxResponse = 1024 * 1024 - 4;
+
+    public static Response Probe(string executable, string manifestPath, string extensionId, int timeoutMs = 8000)
+    {
+        if (string.IsNullOrWhiteSpace(executable) || !Path.IsPathFullyQualified(executable) || !File.Exists(executable))
+            return Response.Fail("The installed native-host executable is missing or its path is invalid.");
+        if (string.IsNullOrWhiteSpace(manifestPath) || !Path.IsPathFullyQualified(manifestPath) || !File.Exists(manifestPath))
+            return Response.Fail("The installed Firefox native-host manifest is missing or its path is invalid.");
+        if (string.IsNullOrWhiteSpace(extensionId))
+            return Response.Fail("The Firefox extension ID is missing.");
+
+        try
+        {
+            byte[] request = JsonSerializer.SerializeToUtf8Bytes(new Request { Action = "ping" });
+            byte[] frame = new byte[4 + request.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), request.Length);
+            request.CopyTo(frame.AsSpan(4));
+
+            var start = new ProcessStartInfo
+            {
+                FileName = Path.GetFullPath(executable),
+                WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(executable))!,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            // Firefox supplies the registered manifest path and extension ID.
+            start.ArgumentList.Add(Path.GetFullPath(manifestPath));
+            start.ArgumentList.Add(extensionId);
+
+            using var process = Process.Start(start);
+            if (process is null)
+                return Response.Fail("Windows did not start the installed Firefox native host.");
+
+            Task<string> standardError = process.StandardError.ReadToEndAsync();
+            process.StandardInput.BaseStream.Write(frame);
+            process.StandardInput.BaseStream.Flush();
+            process.StandardInput.Close();
+
+            if (!process.WaitForExit(Math.Clamp(timeoutMs, 1000, 30000)))
+            {
+                try { process.Kill(true); } catch { }
+                try { process.WaitForExit(1000); } catch { }
+                return Response.Fail("The installed Firefox native host did not answer its ping within the diagnostic timeout.");
+            }
+
+            Span<byte> header = stackalloc byte[4];
+            ReadExactly(process.StandardOutput.BaseStream, header);
+            int size = BinaryPrimitives.ReadInt32LittleEndian(header);
+            if (size < 2 || size > MaxResponse)
+                return Response.Fail("The installed Firefox native host returned an invalid response length.");
+
+            byte[] responseBytes = new byte[size];
+            ReadExactly(process.StandardOutput.BaseStream, responseBytes);
+            string stderr = standardError.GetAwaiter().GetResult().Trim();
+            if (process.ExitCode != 0)
+                return Response.Fail("The installed Firefox native host exited with code " + process.ExitCode + "." +
+                    (stderr.Length == 0 ? "" : " " + stderr));
+
+            return JsonSerializer.Deserialize<Response>(
+                responseBytes,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                ?? Response.Fail("The installed Firefox native host returned invalid JSON.");
+        }
+        catch (Exception ex)
+        {
+            return Response.Fail("The installed Firefox native-host probe failed: " + ex.Message);
+        }
+    }
+
+    private static void ReadExactly(Stream stream, Span<byte> data)
+    {
+        int offset = 0;
+        while (offset < data.Length)
+        {
+            int count = stream.Read(data[offset..]);
+            if (count == 0) throw new EndOfStreamException("The native host closed its response stream early.");
+            offset += count;
+        }
+    }
+}
+
 internal static class Reader
 {
     private const int MaxInput = 8 * 1024 * 1024, MaxChars = 100_000;
@@ -1217,8 +1310,21 @@ internal static class SelfTest
             var response = JsonSerializer.Deserialize<Response>(bytes.AsSpan(4, size), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (response is null || !response.Ok || response.Content != "one\ntwo\nthree") return 10;
 
-            // Launch the actual published executable with Firefox's documented arguments,
-            // then exchange a length-prefixed request over the inherited standard streams.
+            // Probe the actual published executable with Firefox-style native-host
+            // arguments and a ping frame, then verify a normal file request too.
+            string probeManifest = Path.Combine(root, "native-host-probe.json");
+            File.WriteAllText(probeManifest, "{}");
+            var pingProbe = NativeHostDiagnostics.Probe(
+                Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the current executable."),
+                probeManifest,
+                "empty1-local-access@mozilla.org");
+            if (!pingProbe.Ok ||
+                pingProbe.Content != "EMPTY1 native messaging host is ready." ||
+                !SetupForm.IsOwnedRegistrationPath(pingProbe.Path, Environment.ProcessPath))
+            {
+                WriteDiagnostic("Actual executable native-host ping probe failed: " + (pingProbe.Error ?? pingProbe.Content ?? "(no response)"));
+                return 14;
+            }
             if (!NativeHostProcessTest(root, file)) return 12;
             int backgroundTest = NativeHostBackgroundProcessTest(root);
             if (backgroundTest != 0)

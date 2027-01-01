@@ -2170,9 +2170,39 @@ internal static class DevelopmentTools
             bool timedOut = Task.WhenAny(exitTask, Task.Delay(timeout)).GetAwaiter().GetResult() != exitTask;
             if (timedOut)
             {
-                try { process.Kill(true); } catch { }
+                string? killError = null;
+                try
+                {
+                    if (!process.HasExited)
+                        process.Kill(true);
+                }
+                catch (Exception ex) { killError = ex.Message; }
+
+                // Never block the one-shot native host indefinitely if Windows
+                // refuses to terminate the child process tree.
+                if (!process.WaitForExit(5000))
+                {
+                    TaskDiagnostics.ObserveFailure(stdoutTask);
+                    TaskDiagnostics.ObserveFailure(stderrTask);
+                    try { process.StandardOutput.Close(); } catch { }
+                    try { process.StandardError.Close(); } catch { }
+                    return new Response
+                    {
+                        Ok = false,
+                        ProcessId = process.Id,
+                        ProcessState = "terminationUnconfirmed",
+                        Error = "The process exceeded its " + timeout.ToString("N0") +
+                            " ms timeout, but Windows did not confirm termination within 5 seconds. " +
+                            "The process may still be running. " +
+                            (string.IsNullOrWhiteSpace(killError) ? "" : "Termination error: " + killError)
+                    };
+                }
             }
-            process.WaitForExit();
+            else
+            {
+                process.WaitForExit();
+            }
+
             var stdoutResult = stdoutTask.GetAwaiter().GetResult();
             var stderrResult = stderrTask.GetAwaiter().GetResult();
             return new Response
@@ -2276,6 +2306,18 @@ internal static class DevelopmentTools
 
         if (truncated) result.Append("\n[EMPTY1 output truncated]");
         return (result.ToString(), truncated);
+    }
+}
+
+internal static class TaskDiagnostics
+{
+    public static void ObserveFailure(Task task)
+    {
+        _ = task.ContinueWith(
+            completed => { _ = completed.Exception; },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 }
 
@@ -2615,6 +2657,7 @@ internal static class ProcessSupervisor
         string directory = Path.GetDirectoryName(requestPath) ?? "";
         string statePath = Path.Combine(directory, "state.json");
         DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
+        int? childProcessId = null;
         try
         {
             var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions)
@@ -2640,11 +2683,12 @@ internal static class ProcessSupervisor
             process.StandardInput.Close();
 
             DateTimeOffset processStartedUtc = process.StartTime.ToUniversalTime();
+            childProcessId = process.Id;
             WriteState(statePath, new JobState
             {
                 JobId = Path.GetFileName(directory),
                 Status = "running",
-                ProcessId = process.Id,
+                ProcessId = childProcessId,
                 SupervisorProcessId = Environment.ProcessId,
                 SupervisorStartedUtc = startedUtc,
                 StartedUtc = processStartedUtc
@@ -2685,6 +2729,25 @@ internal static class ProcessSupervisor
                     break;
                 }
             }
+            bool terminationRequested = stopRequested || timedOut ||
+                File.Exists(Path.Combine(directory, "stop.requested"));
+            bool childExited = process.HasExited;
+            if (terminationRequested && !childExited)
+                childExited = process.WaitForExit(5000);
+
+            if (!childExited)
+            {
+                // Surface failed termination as a terminal state. Do not leave
+                // the detached supervisor blocked forever on WaitForExit.
+                TaskDiagnostics.ObserveFailure(outTask);
+                TaskDiagnostics.ObserveFailure(errTask);
+                try { process.StandardOutput.Close(); } catch { }
+                try { process.StandardError.Close(); } catch { }
+                throw new TimeoutException(
+                    "Windows did not confirm child-process termination within 5 seconds after a stop or timeout request. " +
+                    "The process may still be running with PID " + process.Id + ".");
+            }
+
             process.WaitForExit();
             bool stdoutTruncated = outTask.GetAwaiter().GetResult();
             bool stderrTruncated = errTask.GetAwaiter().GetResult();
@@ -2714,6 +2777,7 @@ internal static class ProcessSupervisor
                     JobId = Path.GetFileName(directory),
                     Status = "failed",
                     Error = ex.Message,
+                    ProcessId = childProcessId,
                     SupervisorProcessId = Environment.ProcessId,
                     SupervisorStartedUtc = startedUtc,
                     FinishedUtc = DateTimeOffset.UtcNow
@@ -3112,6 +3176,43 @@ internal static class DevelopmentToolsSelfTest
                 TimeoutMs = 15_000
             });
             if (!run.Ok || run.ExitCode != 0 || !(run.Stdout ?? "").Contains("EMPTY1_RUN_TEST_OK", StringComparison.Ordinal)) return 29;
+
+            var timedRun = DevelopmentTools.Execute(new Request
+            {
+                Action = "run",
+                FileName = shell,
+                Arguments = new[] { "/d", "/c", "ping -n 20 127.0.0.1 > nul" },
+                WorkingDirectory = root,
+                TimeoutMs = 1000
+            });
+            if (!timedRun.Ok || timedRun.ProcessState != "timedOut") return 92;
+
+            var timedBackground = DevelopmentTools.Execute(new Request
+            {
+                Action = "start",
+                FileName = shell,
+                Arguments = new[] { "/d", "/c", "ping -n 20 127.0.0.1 > nul" },
+                WorkingDirectory = root,
+                TimeoutMs = 1000
+            });
+            if (!timedBackground.Ok || string.IsNullOrWhiteSpace(timedBackground.JobId)) return 93;
+            Response? timedBackgroundStatus = null;
+            for (int attempt = 0; attempt < 120; attempt++)
+            {
+                timedBackgroundStatus = ProcessSupervisor.Status(new Request
+                {
+                    Action = "status",
+                    JobId = timedBackground.JobId
+                });
+                if (timedBackgroundStatus.ProcessState is "timedOut" or "failed") break;
+                Thread.Sleep(100);
+            }
+            if (timedBackgroundStatus?.ProcessState != "timedOut")
+            {
+                WriteDiagnostic("Background timeout self-test did not reach timedOut. State=" +
+                    timedBackgroundStatus?.ProcessState + "; detail=" + timedBackgroundStatus?.Content);
+                return 94;
+            }
 
             if (!DevelopmentTools.Execute(new Request { Action = "delete", Path = source }).Ok || File.Exists(source)) return 30;
             if (!WorkspacePolicy.IsWithin(Path.Combine(root, "child", "file.txt"), root)) return 31;

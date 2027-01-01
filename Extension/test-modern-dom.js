@@ -144,6 +144,8 @@ function runScenario(unitAttribute, includeUserBubble) {
   composer.textContent = composer.innerText;
   listeners.click[0]({ target: sendButton });
   messages.push(modernMessage("user", "Read the modern layout test file"));
+  composer.innerText = "";
+  composer.textContent = "";
   intervals[0]();
   messages.push(modernMessage("assistant",
     '[[EMPTY1_TOOL {"action":"read","path":"C:\\\\EMPTY1\\\\modern.txt"}]]'));

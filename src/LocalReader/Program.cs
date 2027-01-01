@@ -1536,35 +1536,132 @@ internal static class DevelopmentTools
         return new Response { Ok = true, Path = path, Content = "Replaced " + replacements + " occurrence(s).", SizeBytes = new FileInfo(path).Length };
     }
 
+    private static string CreateSiblingPath(string destination, string purpose)
+    {
+        string parent = Path.GetDirectoryName(destination)
+            ?? throw new ArgumentException("Destination must have a parent directory.", nameof(destination));
+        string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(destination));
+        return Path.Combine(parent, "." + name + ".empty1-" + purpose + "-" + Guid.NewGuid().ToString("N"));
+    }
+
     private static Response CopyOrMove(Request request, bool move)
     {
         string source = RequiredFullPath(request.Path, "source");
         string destination = RequiredFullPath(request.DestinationPath, "destination");
         if (!File.Exists(source) && !Directory.Exists(source))
             return Response.Fail("Source does not exist: " + source);
+
         string? parent = Path.GetDirectoryName(destination);
         if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
             return Response.Fail("Destination parent directory does not exist: " + parent);
+
+        string? volumeRoot = Path.GetPathRoot(destination);
+        if (!string.IsNullOrWhiteSpace(volumeRoot) &&
+            string.Equals(
+                Path.TrimEndingDirectorySeparator(destination),
+                Path.TrimEndingDirectorySeparator(volumeRoot),
+                StringComparison.OrdinalIgnoreCase))
+            return Response.Fail("A drive or filesystem root cannot be used as a file-operation destination.");
+
         if ((File.Exists(destination) || Directory.Exists(destination)) && !request.Overwrite)
             return Response.Fail("Destination already exists. Set overwrite=true to replace it.");
 
         if (File.Exists(source))
         {
-            if (Directory.Exists(destination)) return Response.Fail("Destination is a directory.");
-            if (move) File.Move(source, destination, request.Overwrite);
-            else File.Copy(source, destination, request.Overwrite);
+            if (Directory.Exists(destination))
+                return Response.Fail("Destination is a directory.");
+
+            string stagedFile = CreateSiblingPath(destination, "stage");
+            try
+            {
+                if (move)
+                {
+                    File.Move(source, destination, request.Overwrite);
+                }
+                else
+                {
+                    File.Copy(source, stagedFile, false);
+                    File.Move(stagedFile, destination, request.Overwrite);
+                }
+                return new Response
+                {
+                    Ok = true,
+                    Path = destination,
+                    Content = move ? "Moved successfully." : "Copied successfully.",
+                    SizeBytes = new FileInfo(destination).Length
+                };
+            }
+            finally
+            {
+                try { if (File.Exists(stagedFile)) File.Delete(stagedFile); } catch { }
+            }
         }
-        else
+
+        if (File.Exists(destination))
+            return Response.Fail("Destination is a file.");
+
+        if (WorkspacePolicy.IsWithin(destination, source) || WorkspacePolicy.IsWithin(source, destination))
+            return Response.Fail("A directory cannot be copied or moved into itself, one of its subdirectories, or an ancestor directory.");
+
+        string? stagedDirectory = null;
+        string? backupDirectory = null;
+        bool backupCreated = false;
+        try
         {
-            if (File.Exists(destination)) return Response.Fail("Destination is a file.");
-            if (WorkspacePolicy.IsWithin(destination, source) || WorkspacePolicy.IsWithin(source, destination))
-                return Response.Fail("A directory cannot be copied or moved into itself, one of its subdirectories, or an ancestor directory.");
-            if (Directory.Exists(destination) && !request.Overwrite) return Response.Fail("Destination directory already exists.");
-            if (Directory.Exists(destination)) Directory.Delete(destination, true);
-            if (move) Directory.Move(source, destination);
-            else CopyDirectory(source, destination);
+            // Prepare a complete directory copy beside the target before moving
+            // the current destination. A failed copy therefore cannot destroy it.
+            if (!move)
+            {
+                stagedDirectory = CreateSiblingPath(destination, "stage");
+                CopyDirectory(source, stagedDirectory);
+            }
+
+            if (Directory.Exists(destination))
+            {
+                backupDirectory = CreateSiblingPath(destination, "backup");
+                Directory.Move(destination, backupDirectory);
+                backupCreated = true;
+            }
+
+            if (move)
+                Directory.Move(source, destination);
+            else
+                Directory.Move(stagedDirectory!, destination);
+
+            string cleanupWarning = "";
+            if (backupCreated && backupDirectory is not null && Directory.Exists(backupDirectory))
+            {
+                try { Directory.Delete(backupDirectory, true); }
+                catch (Exception ex)
+                {
+                    cleanupWarning = " The new destination is ready, but the previous directory backup remains at " +
+                        backupDirectory + ": " + ex.Message;
+                }
+            }
+
+            return new Response
+            {
+                Ok = true,
+                Path = destination,
+                Content = (move ? "Moved successfully." : "Copied successfully.") + cleanupWarning
+            };
         }
-        return new Response { Ok = true, Path = destination, Content = move ? "Moved successfully." : "Copied successfully." };
+        catch
+        {
+            if (stagedDirectory is not null && Directory.Exists(stagedDirectory))
+            {
+                try { Directory.Delete(stagedDirectory, true); } catch { }
+            }
+
+            if (backupCreated && backupDirectory is not null &&
+                Directory.Exists(backupDirectory) &&
+                !Directory.Exists(destination) && !File.Exists(destination))
+            {
+                try { Directory.Move(backupDirectory, destination); } catch { }
+            }
+
+            throw;
+        }
     }
 
     private static Response Delete(Request request)
@@ -2364,6 +2461,37 @@ internal static class DevelopmentToolsSelfTest
 
             string copy = Path.Combine(root, "copy.txt");
             if (!DevelopmentTools.Execute(new Request { Action = "copy", Path = source, DestinationPath = copy }).Ok || !File.Exists(copy)) return 26;
+
+            string directorySource = Path.Combine(root, "copy-directory-source");
+            string directoryDestination = Path.Combine(root, "copy-directory-destination");
+            Directory.CreateDirectory(directorySource);
+            Directory.CreateDirectory(directoryDestination);
+            File.WriteAllText(Path.Combine(directorySource, "new.txt"), "new");
+            File.WriteAllText(Path.Combine(directoryDestination, "old.txt"), "old");
+            var overwriteDirectory = DevelopmentTools.Execute(new Request
+            {
+                Action = "copy", Path = directorySource, DestinationPath = directoryDestination, Overwrite = true
+            });
+            if (!overwriteDirectory.Ok ||
+                !File.Exists(Path.Combine(directoryDestination, "new.txt")) ||
+                File.Exists(Path.Combine(directoryDestination, "old.txt"))) return 85;
+
+            string failedSource = Path.Combine(root, "locked-copy-source");
+            string failedDestination = Path.Combine(root, "locked-copy-destination");
+            Directory.CreateDirectory(failedSource);
+            Directory.CreateDirectory(failedDestination);
+            string lockedFile = Path.Combine(failedSource, "locked.txt");
+            File.WriteAllText(lockedFile, "locked");
+            File.WriteAllText(Path.Combine(failedDestination, "keep.txt"), "preserve");
+            Response failedCopy;
+            using (var sourceLock = new FileStream(lockedFile, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                failedCopy = DevelopmentTools.Execute(new Request
+                {
+                    Action = "copy", Path = failedSource, DestinationPath = failedDestination, Overwrite = true
+                });
+            }
+            if (failedCopy.Ok || !File.Exists(Path.Combine(failedDestination, "keep.txt"))) return 86;
             string moved = Path.Combine(root, "moved.txt");
             if (!DevelopmentTools.Execute(new Request { Action = "move", Path = copy, DestinationPath = moved }).Ok || File.Exists(copy) || !File.Exists(moved)) return 27;
             string directory = Path.Combine(root, "created");

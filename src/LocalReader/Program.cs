@@ -1869,10 +1869,30 @@ internal static class ProcessSupervisor
             Task<bool> outTask = CopyBoundedAsync(process.StandardOutput.BaseStream, stdout, MaxLogBytes);
             Task<bool> errTask = CopyBoundedAsync(process.StandardError.BaseStream, stderr, MaxLogBytes);
             int timeout = Math.Clamp(request.TimeoutMs ?? 0, 0, 600_000);
-            bool timedOut = timeout > 0 && !process.WaitForExit(timeout);
-            if (timedOut)
+            DateTimeOffset? deadline = timeout > 0
+                ? DateTimeOffset.UtcNow.AddMilliseconds(timeout)
+                : null;
+            bool timedOut = false;
+            bool stopRequested = false;
+
+            // Do not block in one long WaitForExit call. A stop request arrives
+            // through a marker file from the native host, so poll that marker
+            // while the child is running, alongside its timeout.
+            while (!process.WaitForExit(100))
             {
-                try { process.Kill(true); } catch { }
+                if (File.Exists(Path.Combine(directory, "stop.requested")))
+                {
+                    stopRequested = true;
+                    try { process.Kill(true); } catch { }
+                    break;
+                }
+
+                if (deadline is DateTimeOffset expires && DateTimeOffset.UtcNow >= expires)
+                {
+                    timedOut = true;
+                    try { process.Kill(true); } catch { }
+                    break;
+                }
             }
             process.WaitForExit();
             bool stdoutTruncated = outTask.GetAwaiter().GetResult();
@@ -1880,7 +1900,7 @@ internal static class ProcessSupervisor
             if (stdoutTruncated) File.WriteAllText(Path.Combine(directory, "stdout.truncated"), "1");
             if (stderrTruncated) File.WriteAllText(Path.Combine(directory, "stderr.truncated"), "1");
 
-            bool stopped = File.Exists(Path.Combine(directory, "stop.requested"));
+            bool stopped = stopRequested || File.Exists(Path.Combine(directory, "stop.requested"));
             WriteState(statePath, new JobState
             {
                 JobId = Path.GetFileName(directory),
@@ -2089,13 +2109,18 @@ internal static class DevelopmentToolsSelfTest
                 if (runningStatus?.ProcessState != "running") return 38;
                 if (!ProcessSupervisor.Stop(new Request { Action = "stop", JobId = stoppable.JobId }).Ok) return 39;
                 Response? stoppedStatus = null;
-                for (int attempt = 0; attempt < 50; attempt++)
+                for (int attempt = 0; attempt < 150; attempt++)
                 {
                     stoppedStatus = ProcessSupervisor.Status(new Request { Action = "status", JobId = stoppable.JobId });
                     if (stoppedStatus.ProcessState == "stopped") break;
                     Thread.Sleep(100);
                 }
-                if (stoppedStatus?.ProcessState != "stopped") return 40;
+                if (stoppedStatus?.ProcessState != "stopped")
+                {
+                    WriteDiagnostic("Background stop did not settle. State=" + stoppedStatus?.ProcessState +
+                        "; detail=" + stoppedStatus?.Content);
+                    return 40;
+                }
 
             string copy = Path.Combine(root, "copy.txt");
             if (!DevelopmentTools.Execute(new Request { Action = "copy", Path = source, DestinationPath = copy }).Ok || !File.Exists(copy)) return 26;

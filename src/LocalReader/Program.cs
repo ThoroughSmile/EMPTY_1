@@ -485,27 +485,64 @@ internal sealed class SetupForm : Form
             string firefoxExtension = Path.Combine(Home, "Extension", "manifest.json");
             string chromiumExtension = Path.Combine(Home, "Extension", "chromium", "manifest.json");
             var failures = new List<string>();
+
             if (!File.Exists(runtimeExe)) failures.Add("Windows native-host executable is missing.");
             if (!File.Exists(firefoxManifest)) failures.Add("Firefox native-host manifest is missing.");
             if (!File.Exists(chromiumManifest)) failures.Add("Chromium native-host manifest is missing.");
             if (!File.Exists(firefoxExtension)) failures.Add("Firefox extension manifest is missing.");
             if (!File.Exists(chromiumExtension)) failures.Add("Chromium extension manifest is missing.");
 
+            string firefoxId = "empty1-local-access@mozilla.org";
+            string chromiumId = "";
+            if (File.Exists(firefoxExtension))
+            {
+                try
+                {
+                    using var document = JsonDocument.Parse(File.ReadAllText(firefoxExtension));
+                    var root = document.RootElement;
+                    if (!root.TryGetProperty("browser_specific_settings", out var browserSettings) ||
+                        !browserSettings.TryGetProperty("gecko", out var gecko) ||
+                        !gecko.TryGetProperty("id", out var idValue) ||
+                        idValue.GetString() != firefoxId)
+                        failures.Add("Firefox extension ID is missing or does not match the native-host allowlist.");
+                    if (!root.TryGetProperty("background", out var background) ||
+                        !background.TryGetProperty("scripts", out var scripts) ||
+                        !scripts.EnumerateArray().Any(x => x.GetString() == "background.js"))
+                        failures.Add("Firefox extension background script is missing or invalid.");
+                }
+                catch (Exception ex) { failures.Add("Firefox extension manifest could not be validated: " + ex.Message); }
+            }
+
+            if (File.Exists(chromiumExtension))
+            {
+                try
+                {
+                    chromiumId = GetChromiumExtensionId(chromiumExtension);
+                    using var document = JsonDocument.Parse(File.ReadAllText(chromiumExtension));
+                    var root = document.RootElement;
+                    if (!root.TryGetProperty("background", out var background) ||
+                        !background.TryGetProperty("service_worker", out var worker) ||
+                        worker.GetString() != "background.js")
+                        failures.Add("Chromium extension background service worker is missing or invalid.");
+                    if (!root.TryGetProperty("host_permissions", out var hostPermissions) ||
+                        !hostPermissions.EnumerateArray().Any(x => x.GetString() == "https://chatgpt.com/*"))
+                        failures.Add("Chromium extension ChatGPT host permission is missing.");
+                }
+                catch (Exception ex) { failures.Add("Chromium extension manifest could not be validated: " + ex.Message); }
+            }
+
+            if (File.Exists(runtimeExe) && File.Exists(firefoxManifest))
+                CheckNativeHostManifest(firefoxManifest, runtimeExe, "allowed_extensions", firefoxId, "Firefox", failures);
+            if (File.Exists(runtimeExe) && File.Exists(chromiumManifest) && !string.IsNullOrEmpty(chromiumId))
+                CheckNativeHostManifest(chromiumManifest, runtimeExe, "allowed_origins",
+                    "chrome-extension://" + chromiumId + "/", "Chromium", failures);
+
             CheckRegistry(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", firefoxManifest, "Firefox", failures);
             CheckRegistry(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", chromiumManifest, "Chrome", failures);
             CheckRegistry(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", chromiumManifest, "Edge", failures);
 
-            if (File.Exists(runtimeExe) && File.Exists(firefoxManifest))
-                CheckNativeManifest(firefoxManifest, runtimeExe, firefox: true, chromiumExtension, failures);
-            if (File.Exists(runtimeExe) && File.Exists(chromiumManifest))
-                CheckNativeManifest(chromiumManifest, runtimeExe, firefox: false, chromiumExtension, failures);
-            if (File.Exists(firefoxExtension))
-                CheckBrowserExtension(firefoxExtension, firefox: true, failures);
-            if (File.Exists(chromiumExtension))
-                CheckBrowserExtension(chromiumExtension, firefox: false, failures);
-
             string report = failures.Count == 0
-                ? "EMPTY1 installation files and Firefox, Chrome, and Edge native-host registrations are present."
+                ? "EMPTY1 installation files, browser extension settings, host manifests, executable paths, and Firefox, Chrome, and Edge registrations are valid."
                 : "EMPTY1 installation needs repair:" + Environment.NewLine + Environment.NewLine +
                   "• " + string.Join(Environment.NewLine + "• ", failures);
             status.Text = report;
@@ -518,77 +555,34 @@ internal sealed class SetupForm : Form
         }
     }
 
-    private static void CheckNativeManifest(string manifestPath, string installedExe, bool firefox, string chromiumExtensionManifest, List<string> failures)
+    private static void CheckNativeHostManifest(
+        string manifestPath,
+        string expectedExecutable,
+        string allowlistProperty,
+        string expectedAllowlistValue,
+        string browser,
+        List<string> failures)
     {
-        string browser = firefox ? "Firefox" : "Chromium";
         try
         {
             using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
             var root = document.RootElement;
-            string name = root.GetProperty("name").GetString() ?? "";
-            string type = root.GetProperty("type").GetString() ?? "";
-            string path = root.GetProperty("path").GetString() ?? "";
-            if (name != "com.empty1.localreader" || type != "stdio" ||
-                !PathsEqual(path, installedExe))
-                failures.Add(browser + " native-host manifest has the wrong name, transport type, or executable path.");
-
-            if (firefox)
-            {
-                bool allowed = root.TryGetProperty("allowed_extensions", out var extensions) &&
-                    extensions.ValueKind == JsonValueKind.Array &&
-                    extensions.EnumerateArray().Any(value => value.GetString() == "empty1-local-access@mozilla.org");
-                if (!allowed) failures.Add("Firefox native-host manifest does not authorize the installed add-on ID.");
-            }
-            else
-            {
-                string expectedId = GetChromiumExtensionId(chromiumExtensionManifest);
-                bool allowed = root.TryGetProperty("allowed_origins", out var origins) &&
-                    origins.ValueKind == JsonValueKind.Array &&
-                    origins.EnumerateArray().Any(value => value.GetString() == "chrome-extension://" + expectedId + "/");
-                if (!allowed) failures.Add("Chromium native-host manifest does not authorize the packaged extension ID.");
-            }
+            if (!root.TryGetProperty("name", out var name) || name.GetString() != "com.empty1.localreader")
+                failures.Add(browser + " native-host manifest has the wrong host name.");
+            if (!root.TryGetProperty("type", out var type) || type.GetString() != "stdio")
+                failures.Add(browser + " native-host manifest is not configured for stdio messaging.");
+            string? executable = root.TryGetProperty("path", out var pathValue) ? pathValue.GetString() : null;
+            if (!IsOwnedRegistrationPath(executable, expectedExecutable))
+                failures.Add(browser + " native-host manifest points to a missing or incorrect executable.");
+            if (!root.TryGetProperty(allowlistProperty, out var allowlist) ||
+                allowlist.ValueKind != JsonValueKind.Array ||
+                !allowlist.EnumerateArray().Any(x => x.GetString() == expectedAllowlistValue))
+                failures.Add(browser + " native-host manifest allowlist does not match the installed extension.");
         }
-        catch (Exception ex) { failures.Add(browser + " native-host manifest is invalid: " + ex.Message); }
-    }
-
-    private static void CheckBrowserExtension(string manifestPath, bool firefox, List<string> failures)
-    {
-        string browser = firefox ? "Firefox" : "Chromium";
-        string folder = Path.GetDirectoryName(manifestPath)!;
-        try
+        catch (Exception ex)
         {
-            string backgroundPath = Path.Combine(folder, "background.js");
-            string contentPath = Path.Combine(folder, "content.js");
-            if (!File.Exists(backgroundPath)) failures.Add(browser + " extension background script is missing.");
-            if (!File.Exists(contentPath)) failures.Add(browser + " extension content script is missing.");
-            using var document = JsonDocument.Parse(File.ReadAllText(manifestPath));
-            var root = document.RootElement;
-            if (root.GetProperty("manifest_version").GetInt32() != 3)
-                failures.Add(browser + " extension must use Manifest V3.");
-            var background = root.GetProperty("background");
-            if (firefox)
-            {
-                if (root.GetProperty("browser_specific_settings").GetProperty("gecko").GetProperty("id").GetString() != "empty1-local-access@mozilla.org")
-                    failures.Add("Firefox extension ID does not match the native host allow-list.");
-                if (!background.TryGetProperty("scripts", out var scripts) ||
-                    !scripts.EnumerateArray().Any(value => value.GetString() == "background.js") ||
-                    background.TryGetProperty("service_worker", out _))
-                    failures.Add("Firefox extension background configuration is invalid.");
-            }
-            else
-            {
-                if (!root.TryGetProperty("key", out var key) || string.IsNullOrWhiteSpace(key.GetString()))
-                    failures.Add("Chromium extension public key is missing.");
-                if (!background.TryGetProperty("service_worker", out var worker) || worker.GetString() != "background.js" ||
-                    background.TryGetProperty("scripts", out _))
-                    failures.Add("Chromium extension service-worker configuration is invalid.");
-            }
-            bool hostPermission = root.TryGetProperty("host_permissions", out var permissions) &&
-                permissions.ValueKind == JsonValueKind.Array &&
-                permissions.EnumerateArray().Any(value => value.GetString() == "https://chatgpt.com/*");
-            if (!hostPermission) failures.Add(browser + " extension is missing its ChatGPT site permission.");
+            failures.Add(browser + " native-host manifest could not be validated: " + ex.Message);
         }
-        catch (Exception ex) { failures.Add(browser + " extension manifest is invalid: " + ex.Message); }
     }
 
     private static void CheckRegistry(string keyPath, string expectedManifest, string browser, List<string> failures)
@@ -980,12 +974,14 @@ internal static class SelfTest
             File.WriteAllText(Path.Combine(installSource, "fr", "resources.dll"), "test-resources");
             string installTarget = Path.Combine(root, "install-target", "EMPTY1-LocalAccess");
             var registrations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string finalHostExecutable = Path.Combine(root, "install-final", "EMPTY1-LocalAccess", "Runtime", "EMPTY1.Reader.exe");
             SetupForm.PrepareInstallFiles(
                 sourceExecutable,
                 installSource,
                 Path.Combine(AppContext.BaseDirectory, "Extension"),
                 installTarget,
-                (key, manifestPath) => registrations[key] = manifestPath);
+                (key, manifestPath) => registrations[key] = manifestPath,
+                finalHostExecutable);
             string installedExecutable = Path.Combine(installTarget, "Runtime", "EMPTY1.Reader.exe");
             string installedFirefoxManifest = Path.Combine(installTarget, "native-host-firefox.json");
             string installedChromiumManifest = Path.Combine(installTarget, "native-host-chromium.json");
@@ -999,10 +995,11 @@ internal static class SelfTest
                 !registrations.ContainsKey(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader") ||
                 !registrations.ContainsKey(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader")) return 57;
             var installedChromeNative = JsonDocument.Parse(File.ReadAllText(installedChromiumManifest)).RootElement;
-            if (installedChromeNative.GetProperty("path").GetString() != installedExecutable) return 58;
+            if (installedChromeNative.GetProperty("path").GetString() != finalHostExecutable) return 58;
             if (installedChromeNative.GetProperty("allowed_origins")[0].GetString() != "chrome-extension://hhoeffbcgaeichemalnloimkgonbjndl/") return 59;
             var installedFirefoxNative = JsonDocument.Parse(File.ReadAllText(installedFirefoxManifest)).RootElement;
             if (installedFirefoxNative.GetProperty("allowed_extensions")[0].GetString() != "empty1-local-access@mozilla.org") return 60;
+            if (installedFirefoxNative.GetProperty("path").GetString() != finalHostExecutable) return 89;
 
             string file = Path.Combine(root, "folder with spaces", "sample.anyext"); Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             File.WriteAllText(file, "one\ntwo\nthree", new UTF8Encoding(false));

@@ -15,6 +15,7 @@ internal static class DetachedProcessLauncher
     private const uint CreateNoWindow = 0x08000000;
     private const int TaskActionExec = 0;
     private const int TaskCreateOrUpdate = 6;
+    private const int TaskLogonS4U = 2;
     private const int TaskLogonInteractiveToken = 3;
     private const int TaskRunLevelLimited = 0;
     private const int TaskRunLevelHighest = 1;
@@ -144,18 +145,62 @@ internal static class DetachedProcessLauncher
             action.Arguments = string.Join(" ", arguments.Select(Quote));
             action.WorkingDirectory = Environment.CurrentDirectory;
 
-            registeredTaskObject = rootFolder.RegisterTaskDefinition(
-                taskName,
-                definition,
-                TaskCreateOrUpdate,
-                user,
-                null,
-                TaskLogonInteractiveToken,
-                null);
-            taskRegistered = true;
+            try
+            {
+                principal.LogonType = TaskLogonInteractiveToken;
+                registeredTaskObject = rootFolder.RegisterTaskDefinition(
+                    taskName,
+                    definition,
+                    TaskCreateOrUpdate,
+                    user,
+                    null,
+                    TaskLogonInteractiveToken,
+                    null);
+                taskRegistered = true;
 
-            dynamic registeredTask = registeredTaskObject;
-            runningTaskObject = registeredTask.Run(null);
+                dynamic registeredTask = registeredTaskObject;
+                runningTaskObject = registeredTask.Run(null);
+            }
+            catch (Exception interactiveError)
+            {
+                Release(runningTaskObject);
+                runningTaskObject = null;
+                Release(registeredTaskObject);
+                registeredTaskObject = null;
+                if (taskRegistered)
+                {
+                    DeleteScheduledTask(taskName);
+                    taskRegistered = false;
+                }
+
+                // A CI runner or service-launched browser may not have an
+                // interactive logon token. S4U provides a password-free local
+                // user token; Windows intentionally denies network and EFS
+                // access to this fallback. Interactive browser sessions prefer
+                // the full interactive-token path above.
+                try
+                {
+                    principal.LogonType = TaskLogonS4U;
+                    registeredTaskObject = rootFolder.RegisterTaskDefinition(
+                        taskName,
+                        definition,
+                        TaskCreateOrUpdate,
+                        user,
+                        null,
+                        TaskLogonS4U,
+                        null);
+                    taskRegistered = true;
+
+                    dynamic scheduledTask = registeredTaskObject;
+                    runningTaskObject = scheduledTask.Run(null);
+                }
+                catch (Exception s4uError)
+                {
+                    throw new InvalidOperationException(
+                        "Task Scheduler rejected both the interactive-token and password-free S4U logon modes. Interactive-token error: " +
+                        interactiveError.Message + ". S4U error: " + s4uError.Message, s4uError);
+                }
+            }
 
             // Do not report success merely because Task Scheduler accepted the
             // registration. The supervisor must start and publish its first state.

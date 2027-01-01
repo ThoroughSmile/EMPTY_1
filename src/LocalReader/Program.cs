@@ -127,42 +127,7 @@ internal sealed class SetupForm : Form
             if (Directory.Exists(runtimeDirectory) && !sameAsPrevious && Directory.EnumerateFileSystemEntries(runtimeDirectory).Any())
                 throw new InvalidOperationException("The Runtime folder already exists and is not part of the saved EMPTY1 installation. Choose another parent folder so existing files are not overwritten.");
 
-            RuntimeDeployment.CopyFiles(Path.GetDirectoryName(sourceExe)!, runtimeDirectory);
-            var installedExe = Path.Combine(runtimeDirectory, Path.GetFileName(sourceExe));
-            var newExtensionPath = Path.Combine(newHome, "Extension");
-            if (!PathsEqual(sourceExtension, newExtensionPath))
-                CopyDirectory(sourceExtension, newExtensionPath);
-
-            string chromiumExtensionManifestPath = Path.Combine(sourceExtension, "chromium", "manifest.json");
-            string chromiumExtensionId = GetChromiumExtensionId(chromiumExtensionManifestPath);
-            var chromiumManifest = new
-            {
-                name = "com.empty1.localreader",
-                description = "EMPTY1 local development tools",
-                path = installedExe,
-                type = "stdio",
-                allowed_origins = new[] { "chrome-extension://" + chromiumExtensionId + "/" }
-            };
-            var chromiumManifestPath = Path.Combine(newHome, "native-host-chromium.json");
-            File.WriteAllText(chromiumManifestPath,
-                JsonSerializer.Serialize(chromiumManifest, new JsonSerializerOptions { WriteIndented = true }),
-                new UTF8Encoding(false));
-            Register(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", chromiumManifestPath);
-            Register(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", chromiumManifestPath);
-
-            var firefoxManifest = new
-            {
-                name = "com.empty1.localreader",
-                description = "EMPTY1 local development tools",
-                path = installedExe,
-                type = "stdio",
-                allowed_extensions = new[] { "empty1-local-access@mozilla.org" }
-            };
-            var firefoxManifestPath = Path.Combine(newHome, "native-host-firefox.json");
-            File.WriteAllText(firefoxManifestPath,
-                JsonSerializer.Serialize(firefoxManifest, new JsonSerializerOptions { WriteIndented = true }),
-                new UTF8Encoding(false));
-            Register(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", firefoxManifestPath);
+            PrepareInstallFiles(sourceExe, Path.GetDirectoryName(sourceExe)!, sourceExtension, newHome, Register);
 
             SaveStoredHome(newHome);
             if (!string.IsNullOrWhiteSpace(previousHome) && !PathsEqual(previousHome, newHome))
@@ -250,6 +215,66 @@ internal sealed class SetupForm : Form
         using var key = Registry.CurrentUser.CreateSubKey(keyPath, true)
             ?? throw new InvalidOperationException("Could not register browser bridge.");
         key.SetValue("", manifestPath, RegistryValueKind.String);
+    }
+
+    internal static void PrepareInstallFiles(
+        string sourceExe,
+        string sourceRuntimeDirectory,
+        string sourceExtension,
+        string newHome,
+        Action<string, string> registerHost)
+    {
+        if (string.IsNullOrWhiteSpace(sourceExe) || !File.Exists(sourceExe))
+            throw new FileNotFoundException("The EMPTY1 source executable is missing.", sourceExe);
+        if (string.IsNullOrWhiteSpace(sourceRuntimeDirectory) || !Directory.Exists(sourceRuntimeDirectory))
+            throw new DirectoryNotFoundException("The EMPTY1 runtime source folder is missing: " + sourceRuntimeDirectory);
+        if (string.IsNullOrWhiteSpace(sourceExtension) || !Directory.Exists(sourceExtension))
+            throw new DirectoryNotFoundException("The EMPTY1 browser extension source folder is missing: " + sourceExtension);
+        if (string.IsNullOrWhiteSpace(newHome) || !Path.IsPathFullyQualified(newHome))
+            throw new ArgumentException("Choose a fully qualified EMPTY1 installation folder.", nameof(newHome));
+        ArgumentNullException.ThrowIfNull(registerHost);
+
+        Directory.CreateDirectory(newHome);
+        var runtimeDirectory = Path.Combine(newHome, "Runtime");
+        RuntimeDeployment.CopyFiles(sourceRuntimeDirectory, runtimeDirectory);
+        var installedExe = Path.Combine(runtimeDirectory, Path.GetFileName(sourceExe));
+        if (!File.Exists(installedExe))
+            throw new FileNotFoundException("The runtime copy does not contain EMPTY1.Reader.exe.", installedExe);
+
+        var newExtensionPath = Path.Combine(newHome, "Extension");
+        if (!PathsEqual(sourceExtension, newExtensionPath))
+            CopyDirectory(sourceExtension, newExtensionPath);
+
+        string chromiumExtensionManifestPath = Path.Combine(newExtensionPath, "chromium", "manifest.json");
+        string chromiumExtensionId = GetChromiumExtensionId(chromiumExtensionManifestPath);
+        var chromiumManifest = new
+        {
+            name = "com.empty1.localreader",
+            description = "EMPTY1 local development tools",
+            path = installedExe,
+            type = "stdio",
+            allowed_origins = new[] { "chrome-extension://" + chromiumExtensionId + "/" }
+        };
+        var chromiumManifestPath = Path.Combine(newHome, "native-host-chromium.json");
+        File.WriteAllText(chromiumManifestPath,
+            JsonSerializer.Serialize(chromiumManifest, new JsonSerializerOptions { WriteIndented = true }),
+            new UTF8Encoding(false));
+        registerHost(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader", chromiumManifestPath);
+        registerHost(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader", chromiumManifestPath);
+
+        var firefoxManifest = new
+        {
+            name = "com.empty1.localreader",
+            description = "EMPTY1 local development tools",
+            path = installedExe,
+            type = "stdio",
+            allowed_extensions = new[] { "empty1-local-access@mozilla.org" }
+        };
+        var firefoxManifestPath = Path.Combine(newHome, "native-host-firefox.json");
+        File.WriteAllText(firefoxManifestPath,
+            JsonSerializer.Serialize(firefoxManifest, new JsonSerializerOptions { WriteIndented = true }),
+            new UTF8Encoding(false));
+        registerHost(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader", firefoxManifestPath);
     }
 
     internal static string GetChromiumExtensionId(string manifestPath)
@@ -704,6 +729,38 @@ internal static class SelfTest
                 if (rootElement.GetProperty("background").TryGetProperty("scripts", out _)) return 21;
             }
             if (SetupForm.GetChromiumExtensionId(chromiumManifestPath) != "hhoeffbcgaeichemalnloimkgonbjndl") return 22;
+
+            string installSource = Path.Combine(root, "install-source");
+            Directory.CreateDirectory(Path.Combine(installSource, "fr"));
+            string sourceExecutable = Path.Combine(installSource, "EMPTY1.Reader.exe");
+            File.WriteAllText(sourceExecutable, "test-executable");
+            File.WriteAllText(Path.Combine(installSource, "EMPTY1.Reader.dll"), "test-assembly");
+            File.WriteAllText(Path.Combine(installSource, "fr", "resources.dll"), "test-resources");
+            string installTarget = Path.Combine(root, "install-target", "EMPTY1-LocalAccess");
+            var registrations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            SetupForm.PrepareInstallFiles(
+                sourceExecutable,
+                installSource,
+                Path.Combine(AppContext.BaseDirectory, "Extension"),
+                installTarget,
+                (key, manifestPath) => registrations[key] = manifestPath);
+            string installedExecutable = Path.Combine(installTarget, "Runtime", "EMPTY1.Reader.exe");
+            string installedFirefoxManifest = Path.Combine(installTarget, "native-host-firefox.json");
+            string installedChromiumManifest = Path.Combine(installTarget, "native-host-chromium.json");
+            if (!File.Exists(installedExecutable) || File.ReadAllText(installedExecutable) != "test-executable") return 51;
+            if (!File.Exists(Path.Combine(installTarget, "Runtime", "fr", "resources.dll"))) return 52;
+            if (!File.Exists(Path.Combine(installTarget, "Extension", "manifest.json"))) return 53;
+            if (!File.Exists(Path.Combine(installTarget, "Extension", "chromium", "content.js"))) return 54;
+            if (File.Exists(Path.Combine(installTarget, "Runtime", "Extension", "manifest.json"))) return 55;
+            if (registrations.Count != 3) return 56;
+            if (!registrations.ContainsKey(@"Software\Google\Chrome\NativeMessagingHosts\com.empty1.localreader") ||
+                !registrations.ContainsKey(@"Software\Microsoft\Edge\NativeMessagingHosts\com.empty1.localreader") ||
+                !registrations.ContainsKey(@"Software\Mozilla\NativeMessagingHosts\com.empty1.localreader")) return 57;
+            var installedChromeNative = JsonDocument.Parse(File.ReadAllText(installedChromiumManifest)).RootElement;
+            if (installedChromeNative.GetProperty("path").GetString() != installedExecutable) return 58;
+            if (installedChromeNative.GetProperty("allowed_origins")[0].GetString() != "chrome-extension://hhoeffbcgaeichemalnloimkgonbjndl/") return 59;
+            var installedFirefoxNative = JsonDocument.Parse(File.ReadAllText(installedFirefoxManifest)).RootElement;
+            if (installedFirefoxNative.GetProperty("allowed_extensions")[0].GetString() != "empty1-local-access@mozilla.org") return 60;
 
             string file = Path.Combine(root, "folder with spaces", "sample.anyext"); Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             File.WriteAllText(file, "one\ntwo\nthree", new UTF8Encoding(false));

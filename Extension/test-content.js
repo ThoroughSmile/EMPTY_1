@@ -300,7 +300,7 @@ writeAssistant.innerText="[[EMPTY1_TOOL " + JSON.stringify(writeCommand) + "]]";
 writeAssistant.textContent=writeAssistant.innerText;
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,10);
-const extractedWrite = sent.filter(x=>x.type==="EMPTY1_TOOL")[8].command;
+const extractedWrite = sent.filter(x=>x.type==="EMPTY1_TOOL")[9].command;
 assert.equal(extractedWrite.path,writeCommand.path);
 assert.equal(extractedWrite.content,writeCommand.content);
 
@@ -316,7 +316,7 @@ intervals[0]();
 messages.push(message("assistant","[[EMPTY1_READ D:\\AI\\[model].txt]]"));
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,11);
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL")[9].command.path,"D:\\AI\\[model].txt");
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL")[10].command.path,"D:\\AI\\[model].txt");
 
 // Multiple markers in one assistant message must be forwarded in order, not
 // raced against the same ChatGPT composer.

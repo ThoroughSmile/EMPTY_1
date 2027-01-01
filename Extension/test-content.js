@@ -55,13 +55,13 @@ const context = {
   InputEvent: class {},
   HTMLTextAreaElement: class {},
 };
-vm.runInNewContext(source, context, { filename: "content.js" });
-assert.equal(intervals.length, 1, "Message scanner should be scheduled");
-
 messages.push(
   message("user", "old request"),
   message("assistant", 'Old marker [[EMPTY1_READ D:\\old\\file.txt]]')
 );
+
+vm.runInNewContext(source, context, { filename: "content.js" });
+assert.equal(intervals.length, 1, "Message scanner should be scheduled");
 intervals[0]();
 assert.equal(sent.length, 0, "Old conversation markers must never run after load");
 

@@ -2265,6 +2265,7 @@ internal static class ProcessSupervisor
                 JobId = Path.GetFileName(directory),
                 Status = "starting",
                 SupervisorProcessId = Environment.ProcessId,
+                SupervisorStartedUtc = startedUtc,
                 StartedUtc = startedUtc
             });
 
@@ -2285,6 +2286,8 @@ internal static class ProcessSupervisor
                 JobId = Path.GetFileName(directory),
                 Status = "running",
                 ProcessId = process.Id,
+                SupervisorProcessId = Environment.ProcessId,
+                SupervisorStartedUtc = startedUtc,
                 StartedUtc = processStartedUtc
             });
 
@@ -2335,6 +2338,8 @@ internal static class ProcessSupervisor
                 JobId = Path.GetFileName(directory),
                 Status = stopped ? "stopped" : timedOut ? "timedOut" : "completed",
                 ProcessId = process.Id,
+                SupervisorProcessId = Environment.ProcessId,
+                SupervisorStartedUtc = startedUtc,
                 ExitCode = process.ExitCode,
                 StartedUtc = processStartedUtc,
                 FinishedUtc = DateTimeOffset.UtcNow
@@ -2351,6 +2356,7 @@ internal static class ProcessSupervisor
                     Status = "failed",
                     Error = ex.Message,
                     SupervisorProcessId = Environment.ProcessId,
+                    SupervisorStartedUtc = startedUtc,
                     FinishedUtc = DateTimeOffset.UtcNow
                 });
             }
@@ -2366,6 +2372,25 @@ internal static class ProcessSupervisor
 
         try
         {
+            // The native host only removes the scheduler entry after the action
+            // process has exited. This avoids a Task Scheduler COM call from a
+            // task while that same task is still executing.
+            if (state.SupervisorProcessId is int supervisorPid &&
+                state.SupervisorStartedUtc is DateTimeOffset supervisorStarted)
+            {
+                try
+                {
+                    using var supervisor = Process.GetProcessById(supervisorPid);
+                    double age = Math.Abs((supervisor.StartTime.ToUniversalTime() -
+                        supervisorStarted.UtcDateTime).TotalSeconds);
+                    if (!supervisor.HasExited && age < 30 && !supervisor.WaitForExit(5000))
+                        return;
+                }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { return; }
+                catch (System.ComponentModel.Win32Exception) { return; }
+            }
+
             string requestPath = Path.Combine(directory, "request.json");
             if (!File.Exists(requestPath)) return;
             var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions);
@@ -2527,6 +2552,7 @@ internal static class ProcessSupervisor
         public int? SupervisorProcessId { get; set; }
         public int? ExitCode { get; set; }
         public string? Error { get; set; }
+        public DateTimeOffset? SupervisorStartedUtc { get; set; }
         public DateTimeOffset? StartedUtc { get; set; }
         public DateTimeOffset? FinishedUtc { get; set; }
     }

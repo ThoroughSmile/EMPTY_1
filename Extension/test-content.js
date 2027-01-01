@@ -356,7 +356,7 @@ composer.textContent=composer.innerText;
 listeners.click[0]({target:sendButton});
 context.location.href="https://chatgpt.com/g/g-custom123/c/custom-conversation";
 const customGptUser = message("user","Read a file in this custom GPT chat");
-const customGptAssistant = message("assistant",'[[EMPTY1_READ D:\\\\AI\\\\custom-gpt-route.txt]]');
+const customGptAssistant = message("assistant",'[[EMPTY1_READ D:\\AI\\custom-gpt-route.txt]]');
 messages.push(customGptUser,customGptAssistant);
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,14,

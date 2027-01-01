@@ -4,7 +4,9 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync(__dirname + "/content.js", "utf8");
 
-const messages = [], sent = [], intervals = [], statusNodes = [], listeners = {};
+const messages = [], sent = [], intervals = [], statusNodes = [], listeners = {}, timerCallbacks = [];
+let suppressNextToolResponse = false;
+let lateNativeCallback = null;
 const body = { appendChild(node) { statusNodes.push(node); node.isConnected = true; } };
 function message(role, text) {
   return {
@@ -51,13 +53,19 @@ const chrome = {runtime:{
   sendMessage(request,callback){
     sent.push(request);
     if(request.type==="EMPTY1_HEALTHCHECK") callback({ok:true,content:"ready"});
-    else if(request.type==="EMPTY1_TOOL") callback({ok:true,content:"fixture result"});
+    else if(request.type==="EMPTY1_TOOL") {
+      if (suppressNextToolResponse) {
+        suppressNextToolResponse = false;
+        lateNativeCallback = callback;
+      } else callback({ok:true,content:"fixture result"});
+    }
   }
 }};
 const context = {
   window,document,chrome,location:{href:"https://chatgpt.com/c/test"},
   MutationObserver:FakeMutationObserver,console:{info(){},error(){}},
-  setTimeout(){return 1;},clearTimeout(){},Date,URL,InputEvent:FakeInputEvent,
+  setTimeout(callback, delay){timerCallbacks.push({callback,delay,cleared:false});return timerCallbacks.length;},
+  clearTimeout(id){if(timerCallbacks[id-1]) timerCallbacks[id-1].cleared=true;},Date,URL,InputEvent:FakeInputEvent,
   HTMLTextAreaElement:FakeTextArea
 };
 messages.push(message("user","Old prompt"),message("assistant",'[[EMPTY1_READ C:\\old\\one.txt]]'));
@@ -362,5 +370,35 @@ intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,14,
   "The first submitted turn in a custom GPT conversation must survive the /g/<id> to /g/<id>/c/<id> route transition");
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL")[13].command.path,"D:\\AI\\custom-gpt-route.txt");
+
+// A native host callback that never arrives must not wedge the command queue.
+// The extension reports a timeout, ignores a late callback, and accepts later work.
+messages.length=0;
+context.location.href="https://chatgpt.com/c/native-message-timeout";
+intervals[0]();
+composer.innerText="Check host with a deliberately delayed response";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+messages.push(message("user","Check host with a deliberately delayed response"));
+intervals[0]();
+const timeoutAssistant = message("assistant",'[[EMPTY1_TOOL {"action":"ping"}]]');
+messages.push(timeoutAssistant);
+suppressNextToolResponse = true;
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,15,
+  "The delayed native command should be dispatched exactly once");
+const nativeDeadline = timerCallbacks.filter(t=>t.delay===15000 && !t.cleared).at(-1);
+assert.ok(nativeDeadline,"A ping native-response deadline should be scheduled");
+nativeDeadline.callback();
+assert.ok(statusNodes[0].textContent.includes("did not retry it automatically"),
+  "The missing native response must be reported without retrying the operation");
+const afterTimeoutStatus = statusNodes[0].textContent;
+lateNativeCallback({ok:true,content:"late response"});
+assert.equal(statusNodes[0].textContent,afterTimeoutStatus,
+  "A late native response must be ignored after a timeout was already reported");
+messages.push(message("assistant",'[[EMPTY1_TOOL {"action":"status","jobId":"fixture"}]]'));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,16,
+  "The native-response timeout must release the command queue for later requests");
 
 console.log("EMPTY1 submission matching, route, JSON-boundary, queued command, and rerender deduplication tests passed.");

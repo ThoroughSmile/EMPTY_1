@@ -352,7 +352,13 @@
         if (role === "user" && node !== activeUser &&
             !pendingSubmissions.some(submission => submissionMatches(submission, node)))
           knownUsers.add(node);
-        if (role === "assistant" && (activeUserIndexAtRoute < 0 || i < activeUserIndexAtRoute))
+        // A response placeholder can be inserted before ChatGPT finishes adding
+        // the submitted user bubble. While a real submission is pending, do not
+        // classify assistant nodes as history unless they are before a matched user.
+        if (role === "assistant" &&
+            (activeUserIndexAtRoute >= 0
+              ? i < activeUserIndexAtRoute
+              : pendingSubmissions.length === 0))
           baselineAssistants.add(node);
       }
     }
@@ -426,8 +432,13 @@
     }
 
     if (!activeUser) {
-      for (const node of messages) {
-        if (roleOf(node) === "assistant") baselineAssistants.add(node);
+      // Do not mark newly appearing assistant nodes as old history while a
+      // submitted prompt is still waiting to be matched. ChatGPT can insert its
+      // response placeholder first and the user bubble in a later DOM update.
+      if (pendingSubmissions.length === 0) {
+        for (const node of messages) {
+          if (roleOf(node) === "assistant") baselineAssistants.add(node);
+        }
       }
       return;
     }

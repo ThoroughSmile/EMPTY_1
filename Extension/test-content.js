@@ -144,7 +144,7 @@ messages.push(message("user","Read the latest log"));
 messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]'));
 intervals[0]();
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3);
-const second=sent.filter(x=>x.type==="EMPTY1_TOOL")[1].command;
+const second=sent.filter(x=>x.type==="EMPTY1_TOOL")[2].command;
 assert.equal(second.path,"D:\\AI\\logs\\latest.log");
 assert.equal(second.startLine,20);
 assert.equal(second.endLine,40);

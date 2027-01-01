@@ -45,7 +45,7 @@ const document = {
 class FakeMutationObserver { constructor(callback){this.callback=callback;} observe(){} }
 class FakeInputEvent {}
 class FakeTextArea {}
-const window = {setInterval(callback){intervals.push(callback);return intervals.length;}};
+const window = {__EMPTY1_TEST_MODE__:true,setInterval(callback){intervals.push(callback);return intervals.length;}};
 const chrome = {runtime:{
   lastError:null,
   sendMessage(request,callback){
@@ -57,7 +57,7 @@ const chrome = {runtime:{
 const context = {
   window,document,chrome,location:{href:"https://chatgpt.com/c/test"},
   MutationObserver:FakeMutationObserver,console:{info(){},error(){}},
-  setTimeout(){return 1;},clearTimeout(){},Date,InputEvent:FakeInputEvent,
+  setTimeout(){return 1;},clearTimeout(){},Date,URL,InputEvent:FakeInputEvent,
   HTMLTextAreaElement:FakeTextArea
 };
 messages.push(message("user","Old prompt"),message("assistant",'[[EMPTY1_READ C:\\old\\one.txt]]'));
@@ -81,6 +81,12 @@ assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,0,"Late-loaded histor
 composer.innerText="Read the requested file";
 composer.textContent=composer.innerText;
 listeners.click[0]({target:sendButton});
+const pendingAfterFirstClick = window.__EMPTY1_TEST_PENDING__();
+listeners.click[0]({target:sendButton}); // Duplicate click event for the same submitted prompt.
+const pendingAfterDuplicateClick = window.__EMPTY1_TEST_PENDING__();
+assert.equal(pendingAfterFirstClick.length,1,"First Send click should create exactly one pending submission");
+assert.equal(pendingAfterDuplicateClick.length,1,
+  "A second Send event for the same prompt should not create a second pending submission");
 const newUser=message("user","Read the requested file");
 messages.push(newUser);
 intervals[0]();
@@ -90,8 +96,16 @@ intervals[0]();
 placeholder.innerText='[[EMPTY1_TOOL {"action":"read","path":"D:\\\\AI\\\\model_playground\\\\bot.py.txt"}]]';
 placeholder.textContent=placeholder.innerText;
 intervals[0]();
+assert.equal(window.__EMPTY1_TEST_PENDING__().length,0,"Matched user turn must consume its pending submission");
 assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"New assistant placeholder after a matched submission must be scanned");
 assert.equal(sent.find(x=>x.type==="EMPTY1_TOOL").command.path,"D:\\AI\\model_playground\\bot.py.txt");
+
+// A later same-text user message without a matching send event must not reuse the prior active turn.
+messages.push(message("user","Read the requested file"));
+messages.push(message("assistant",'[[EMPTY1_READ D:\\unsent-duplicate.txt]]'));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,
+  "Duplicate click events must not leave stale pending submissions");
 
 // Older history inserted above the active turn must not run.
 messages.splice(0,0,message("user","Older lazy-loaded user"));
@@ -103,6 +117,8 @@ assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,1,"Older lazy-loaded 
 composer.innerText="Read the latest log";
 composer.textContent=composer.innerText;
 listeners.keydown[0]({key:"Enter",shiftKey:false,isComposing:false,target:composer});
+// Query-string/model changes do not change the conversation identity.
+context.location.href="https://chatgpt.com/c/test?model=changed";
 messages.push(message("user","Read the latest log"));
 messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\logs\\latest.log :: 20-40]]'));
 intervals[0]();
@@ -112,11 +128,45 @@ assert.equal(second.path,"D:\\AI\\logs\\latest.log");
 assert.equal(second.startLine,20);
 assert.equal(second.endLine,40);
 
+// ChatGPT can change "/" to "/c/<id>" after the first user DOM node is already present.
+messages.length=0;
+context.location.href="https://chatgpt.com/";
+intervals[0]();
+composer.innerText="New conversation first prompt";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+messages.push(message("user","New conversation first prompt"));
+intervals[0]();
+context.location.href="https://chatgpt.com/c/new-conversation";
+intervals[0]();
+messages.push(message("assistant",'[[EMPTY1_READ D:\\AI\\new-thread.txt]]'));
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,3,
+  "A matched first user turn must survive ChatGPT assigning a conversation URL");
+
+// It must also handle routing before the first user node is inserted.
+messages.length=0;
+context.location.href="https://chatgpt.com/";
+intervals[0]();
+composer.innerText="Another first prompt";
+composer.textContent=composer.innerText;
+listeners.click[0]({target:sendButton});
+context.location.href="https://chatgpt.com/c/another-new-conversation";
+const batchedUser = message("user","Another first prompt");
+const batchedAssistant = message("assistant","");
+messages.push(batchedUser,batchedAssistant);
+intervals[0](); // Both new message nodes arrive with the route transition.
+batchedAssistant.innerText='[[EMPTY1_READ D:\\AI\\another-thread.txt]]';
+batchedAssistant.textContent=batchedAssistant.innerText;
+intervals[0]();
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4,
+  "A pending first prompt and its assistant placeholder must be recognized in the same route-change batch");
+
 // Assistant content without a newly submitted user message is ignored.
 messages.length=0;
 context.location.href="https://chatgpt.com/c/another-conversation";
 intervals[0]();
 messages.push(message("assistant",'[[EMPTY1_TOOL {"action":"read","path":"D:\\\\fallback.txt"}]]'));
 intervals[0]();
-assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,2);
+assert.equal(sent.filter(x=>x.type==="EMPTY1_TOOL").length,4);
 console.log("EMPTY1 submission-matched detection and delayed-history tests passed.");

@@ -10,7 +10,8 @@
   const processedByMessage = new WeakMap();
   const pendingSubmissions = [];
   let activeUser = null;
-  let activeConversation = location.href;
+  let activeUserText = "";
+  let activeConversation = new URL(location.href).pathname;
   let statusElement = null;
   let hostReady = false;
 
@@ -80,13 +81,20 @@
     if (!text && !allowEmpty) return;
 
     const now = Date.now();
-    const previous = pendingSubmissions[pendingSubmissions.length - 1];
-    if (previous && previous.text === text && previous.href === location.href && now - previous.time < 1500)
+    const conversation = new URL(location.href).pathname;
+    if (pendingSubmissions.some(submission =>
+      submission.text === text && submission.href === conversation && now - submission.time < 1500))
       return;
 
-    pendingSubmissions.push({ text, href: location.href, time: now, source });
+    pendingSubmissions.push({ text, href: new URL(location.href).pathname, time: now, source });
     while (pendingSubmissions.length > 5) pendingSubmissions.shift();
     setStatus("ChatGPT send action detected. Matching the new user message…");
+  }
+
+  if (window.__EMPTY1_TEST_MODE__) {
+    window.__EMPTY1_TEST_PENDING__ = () => pendingSubmissions.map(item => ({
+      text: item.text, href: item.href, time: item.time, source: item.source
+    }));
   }
 
   function onDocumentClick(event) {
@@ -181,7 +189,7 @@
   }
 
   function submissionMatches(submission, userNode) {
-    if (submission.href !== location.href) return false;
+    if (submission.href !== new URL(location.href).pathname) return false;
     const actual = normalizeText(userNode.innerText || userNode.textContent || "");
     if (!submission.text) return true;
     if (actual === submission.text) return true;
@@ -190,14 +198,62 @@
   }
 
   function scanMessages() {
-    if (activeConversation !== location.href) {
-      activeConversation = location.href;
-      activeUser = null;
-      pendingSubmissions.length = 0;
-      for (const node of document.querySelectorAll(messageSelector)) {
+    const currentPath = new URL(location.href).pathname;
+    if (activeConversation !== currentPath) {
+      const previousPath = activeConversation;
+      const nextPath = currentPath;
+      const newConversationWasCreated = previousPath === "/" && /^\/c\//.test(nextPath);
+      const routeMessages = Array.from(document.querySelectorAll(messageSelector));
+      if (newConversationWasCreated) {
+        // ChatGPT changes "/" to "/c/<id>" after accepting the first submitted message.
+        for (const submission of pendingSubmissions) submission.href = currentPath;
+
+        // If the user node and assistant placeholder arrive in one DOM update,
+        // identify the pending user node before classifying assistant history.
+        if (!activeUser) {
+          const submittedUser = routeMessages.find(node =>
+            roleOf(node) === "user" &&
+            pendingSubmissions.some(submission => submissionMatches(submission, node)));
+          if (submittedUser) {
+            activeUser = submittedUser;
+            activeUserText = normalizeText(submittedUser.innerText || submittedUser.textContent || "");
+          }
+        }
+
+        // Preserve a matched first user turn if the URL changes after its DOM node
+        // was inserted. If React replaced the node during routing, remap by prompt.
+        if (activeUser && !routeMessages.includes(activeUser) && activeUserText) {
+          const replacement = routeMessages.find(node =>
+            roleOf(node) === "user" &&
+            normalizeText(node.innerText || node.textContent || "") === activeUserText);
+          if (replacement) {
+            activeUser = replacement;
+          } else {
+            pendingSubmissions.push({
+              text: activeUserText,
+              href: currentPath,
+              time: Date.now(),
+              source: "route-transition"
+            });
+            activeUser = null;
+            activeUserText = "";
+          }
+        }
+      } else {
+        pendingSubmissions.length = 0;
+        activeUser = null;
+        activeUserText = "";
+      }
+      activeConversation = currentPath;
+      const activeUserIndexAtRoute = activeUser ? routeMessages.indexOf(activeUser) : -1;
+      for (let i = 0; i < routeMessages.length; i++) {
+        const node = routeMessages[i];
         const role = roleOf(node);
-        if (role === "user") knownUsers.add(node);
-        if (role === "assistant") baselineAssistants.add(node);
+        if (role === "user" && node !== activeUser &&
+            !pendingSubmissions.some(submission => submissionMatches(submission, node)))
+          knownUsers.add(node);
+        if (role === "assistant" && (activeUserIndexAtRoute < 0 || i < activeUserIndexAtRoute))
+          baselineAssistants.add(node);
       }
     }
 
@@ -207,7 +263,7 @@
     const now = Date.now();
 
     for (let i = pendingSubmissions.length - 1; i >= 0; i--) {
-      if (now - pendingSubmissions[i].time > 30000 || pendingSubmissions[i].href !== location.href)
+      if (now - pendingSubmissions[i].time > 30000 || pendingSubmissions[i].href !== currentPath)
         pendingSubmissions.splice(i, 1);
     }
 
@@ -228,6 +284,7 @@
       pendingSubmissions.splice(matchedSubmission, 1);
       for (const node of unseenUsers) knownUsers.add(node);
       activeUser = matchedUser;
+      activeUserText = normalizeText(activeUser.innerText || activeUser.textContent || "");
       const activeIndex = messages.indexOf(activeUser);
       for (let i = 0; i < activeIndex; i++) {
         if (roleOf(messages[i]) === "assistant") baselineAssistants.add(messages[i]);
@@ -245,11 +302,12 @@
     } else if (unseenUsers.length) {
       // DOM hydration and lazy-loaded history are not new user submissions.
       const activeIndex = activeUser ? messages.indexOf(activeUser) : -1;
-      const containsNewTurnAfterActive = unseenUsers.some(node => users.indexOf(node) > activeIndex);
+      const containsNewTurnAfterActive = unseenUsers.some(node => messages.indexOf(node) > activeIndex);
       for (const node of unseenUsers) knownUsers.add(node);
 
       if (containsNewTurnAfterActive) {
         activeUser = null;
+        activeUserText = "";
         for (const node of messages) {
           if (roleOf(node) === "assistant") baselineAssistants.add(node);
         }

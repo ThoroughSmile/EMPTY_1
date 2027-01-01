@@ -30,6 +30,8 @@
   let statusElement = null;
   let statusTimer = null;
   let hostReady = false;
+  // Nonzero only while EMPTY1 synchronously clicks Send to return its own tool result.
+  let internalResultSendDepth = 0;
 
   function roleOf(node) {
     if (!node) return "";
@@ -271,9 +273,12 @@
   function onDocumentClick(event) {
     const button = event.target?.closest?.('button, [role="button"]') ||
       event.target?.closest?.("button");
-    if (!button || isUnavailableControl(button)) return;
-    if (isSendButton(button))
-      armSubmission("send-button");
+    if (!button || isUnavailableControl(button) || !isSendButton(button)) return;
+    if (internalResultSendDepth > 0) {
+      recordDiagnostic("automated_result_send_ignored", { source: "click" });
+      return;
+    }
+    armSubmission("send-button");
   }
 
   function onDocumentKeyDown(event) {
@@ -285,6 +290,8 @@
   }
 
   function onDocumentSubmit(event) {
+    // A programmatic result Send can also activate the composer form.
+    if (internalResultSendDepth > 0) return;
     const composer = findComposer();
     if (composer && (event.target === composer || event.target?.contains?.(composer)))
       armSubmission("form-submit");
@@ -980,7 +987,13 @@
 
         const previousUserNodes = new Set(
           getMessageNodes().filter(node => roleOf(node) === "user"));
-        sendButton.click();
+        internalResultSendDepth++;
+        try {
+          sendButton.click();
+        } finally {
+          // DOM click and its default form-submit activation are synchronous.
+          internalResultSendDepth--;
+        }
         recordDiagnostic("result_send_clicked", { requestId, userCountBefore: previousUserNodes.size });
 
         const confirmDeadline = Date.now() + RESULT_CONFIRM_TIMEOUT_MS;

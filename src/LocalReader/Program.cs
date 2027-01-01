@@ -1362,15 +1362,23 @@ internal static class SelfTest
                         !File.ReadAllText(completedFile).Contains("EMPTY1_NATIVE_BACKGROUND_OK", StringComparison.Ordinal))
                         return 148;
 
-                    string jobsRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EMPTY1", "Jobs");
-                    string requestPath = Path.Combine(jobsRoot, started.JobId, "request.json");
-                    var storedRequest = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath),
-                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                    if (!string.IsNullOrWhiteSpace(storedRequest?.ScheduledTaskName) &&
-                        DetachedProcessLauncher.IsScheduledTaskRegistered(storedRequest.ScheduledTaskName))
+                    if (!string.IsNullOrWhiteSpace(scheduledRequest?.ScheduledTaskName))
                     {
-                        WriteDiagnostic("The Task Scheduler fallback task was still registered after the background job completed.");
-                        return 154;
+                        bool taskStillRegistered = true;
+                        for (int cleanupAttempt = 0; cleanupAttempt < 50; cleanupAttempt++)
+                        {
+                            // Status performs cleanup outside the task action; repeat
+                            // while Windows finishes releasing the supervisor process.
+                            ProcessSupervisor.Status(new Request { Action = "status", JobId = started.JobId });
+                            taskStillRegistered = DetachedProcessLauncher.IsScheduledTaskRegistered(scheduledRequest.ScheduledTaskName);
+                            if (!taskStillRegistered) break;
+                            Thread.Sleep(100);
+                        }
+                        if (taskStillRegistered)
+                        {
+                            WriteDiagnostic("The Task Scheduler fallback task was still registered after terminal-state cleanup.");
+                            return 154;
+                        }
                     }
                     return 0;
                 }
@@ -2228,10 +2236,13 @@ internal static class ProcessSupervisor
                 string statePath = Path.Combine(directory, "state.json");
                 if (!File.Exists(statePath))
                 {
-                    // A failed start can leave only its request file. No worker
-                    // publishes "running" without a state file, so this is stale.
+                    // A failed/abandoned start can leave a one-shot scheduled
+                    // task even if its worker never wrote the first state file.
                     if (Directory.GetLastWriteTimeUtc(directory) < cutoff.UtcDateTime)
+                    {
+                        CleanupScheduledTaskRegistration(directory);
                         Directory.Delete(directory, true);
+                    }
                     continue;
                 }
 
@@ -2365,6 +2376,19 @@ internal static class ProcessSupervisor
         }
     }
 
+    private static void CleanupScheduledTaskRegistration(string directory)
+    {
+        try
+        {
+            string requestPath = Path.Combine(directory, "request.json");
+            if (!File.Exists(requestPath)) return;
+            var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions);
+            if (!string.IsNullOrWhiteSpace(request?.ScheduledTaskName))
+                DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName);
+        }
+        catch { }
+    }
+
     private static void CleanupScheduledTaskIfTerminal(string directory, JobState? state)
     {
         if (state?.Status is not ("completed" or "failed" or "timedOut" or "stopped"))
@@ -2381,21 +2405,21 @@ internal static class ProcessSupervisor
                 try
                 {
                     using var supervisor = Process.GetProcessById(supervisorPid);
-                    double age = Math.Abs((supervisor.StartTime.ToUniversalTime() -
+                    double startDifference = Math.Abs((supervisor.StartTime.ToUniversalTime() -
                         supervisorStarted.UtcDateTime).TotalSeconds);
-                    if (!supervisor.HasExited && age < 30 && !supervisor.WaitForExit(5000))
+                    // Compare process start time to the persisted supervisor
+                    // start, not its age. A long-running build may be hours old
+                    // when it finishes; it must still exit before task cleanup.
+                    if (startDifference < 10 && !supervisor.HasExited &&
+                        !supervisor.WaitForExit(5000))
                         return;
                 }
                 catch (ArgumentException) { }
-                catch (InvalidOperationException) { return; }
+                catch (InvalidOperationException) { }
                 catch (System.ComponentModel.Win32Exception) { return; }
             }
 
-            string requestPath = Path.Combine(directory, "request.json");
-            if (!File.Exists(requestPath)) return;
-            var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), JsonOptions);
-            if (!string.IsNullOrWhiteSpace(request?.ScheduledTaskName))
-                DetachedProcessLauncher.DeleteScheduledTask(request.ScheduledTaskName);
+            CleanupScheduledTaskRegistration(directory);
         }
         catch { }
     }
